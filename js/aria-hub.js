@@ -169,7 +169,8 @@ function enterCamp(k) {
 function renderMine() {
     const mine = mineRaw(), empty = mine.length === 0;
     $('hb-mine-head').hidden = empty;
-    $('hb-welcome').hidden = !empty;
+    $('hb-welcome').hidden = !empty || !hub.ready;
+    $('hb-fail').hidden = hub.ready;
     const nextMine = mine.find(k => k.next != null);
     $('hb-mine-sub').textContent = mine.length + (mine.length > 1 ? ' tables' : ' table') + (nextMine ? ' · prochaine séance ' + inLabel(nextMine.next).toLowerCase() : '');
 
@@ -277,6 +278,7 @@ function renderBrowse() {
         .filter(k => !q || (k.name + ' ' + k.gm + ' ' + k.tags.join(' ') + ' ' + k.pitch).toLowerCase().includes(q))
         .sort((a, b) => (b.seats - b.taken > 0) - (a.seats - a.taken > 0) || (a.next ?? 1e9) - (b.next ?? 1e9));
     $('hb-browse-empty').hidden = list.length > 0;
+    $('hb-browse-empty').textContent = hub.ready ? 'Aucune table ne répond à cet appel.' : 'Impossible de charger les tables.';
     fill($('hb-grid-browse'), list.map(k => {
         const st = campStatus(k), V = VIS[k.vis], col = pal(k.gm);
         return el('div', { className: 'hb-bcard', onclick: () => openModal(k.id) },
@@ -696,6 +698,7 @@ function wire() {
     document.querySelectorAll('.hb-code-btn').forEach(b => b.addEventListener('click', useCode));
     $('hb-go-beg').onclick = () => { hub.tab = 'explore'; hub.filter = 'beg'; hub.q = ''; $('hb-q').value = ''; render(); };
     $('hb-go-create').onclick = () => { hub.tab = 'create'; render(); };
+    $('hb-retry').onclick = () => location.reload();
     $('hb-q').addEventListener('input', e => { hub.q = e.target.value; renderBrowse(); });
 
     const bind = (id, key) => $(id).addEventListener('input', e => { hub.f[key] = e.target.value; renderCreate(); });
@@ -750,7 +753,7 @@ async function boot() {
         await ariaLoading(loading);
     }
     const data = await loading.catch(err => { console.error('[HUB] load:', err); return null; });
-    if (data) Object.assign(hub, data);
+    if (data) Object.assign(hub, data); else hub.ready = false;
     $('hb-me-name').textContent = hub.me.name;
     // a request accepted since the last visit: say so once, the seat is one click away
     const seen = JSON.parse(localStorage.getItem('aria-hub-accepted-seen') || '[]');
@@ -759,7 +762,7 @@ async function boot() {
         localStorage.setItem('aria-hub-accepted-seen', JSON.stringify([...seen, ...fresh.map(k => k.id)]));
         flash(fresh[0].gm + ' vous a accepté à « ' + fresh[0].name + ' ».', 'ok');
     }
-    if (!hub.ready) console.warn('[HUB] hub_campaigns() unavailable — apply specs/hub.sql');
+    if (!hub.ready) console.warn('[HUB] load failed: hub_campaigns() unreachable (or specs/hub.sql not applied)');
     render();
     // ponytail: messages are polled (15 s, and on focus) — an Ably inbox per account
     // in ably-token would make them instant.

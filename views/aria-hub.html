@@ -65,6 +65,14 @@
                     </div>
                 </div>
 
+                <!-- a failed load must not pass for a new account -->
+                <div class="hb-welcome" id="hb-fail" role="alert" hidden>
+                    <div class="hb-welcome-k">Erreur de chargement</div>
+                    <div class="hb-welcome-t">Impossible de charger vos tables.</div>
+                    <div class="hb-welcome-s">Vos campagnes ne sont pas perdues. Vérifiez votre connexion, puis réessayez.</div>
+                    <div style="display:flex;"><div class="hb-btn" id="hb-retry">Réessayer</div></div>
+                </div>
+
                 <div class="hb-section" id="hb-welcome">
                     <div class="hb-welcome">
                         <div class="hb-welcome-k">Premiers pas</div>

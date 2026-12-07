@@ -107,6 +107,7 @@ input::placeholder, textarea::placeholder { color: var(--hb-ph); }
 .hb-welcome-k { font-family: var(--font-mono); font-size: 10.5px; letter-spacing: .32em; color: var(--ember); text-transform: uppercase; }
 .hb-welcome-t { font-family: var(--font-display); font-size: clamp(26px,3.6vw,50px); font-weight: 600; line-height: 1.05; color: var(--warm); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .hb-welcome-s { font-size: clamp(12px,1.1vw,15px); line-height: 1.5; color: var(--text-2); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+#hb-fail > div { white-space: normal; }   /* the error must stay readable on a phone */
 .hb-paths { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 250px), 1fr)); gap: 14px; }
 .hb-path { display: flex; flex-direction: column; gap: 12px; padding: 20px; border: 1px solid rgba(150,168,200,.16); border-radius: 3px; background: var(--hb-card); }
 .hb-path.lit { border-color: rgba(236,164,86,.5); }

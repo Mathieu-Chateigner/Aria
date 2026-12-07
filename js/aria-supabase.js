@@ -179,10 +179,10 @@ function sbSignOut() {
     _storeSession(null);
 }
 
-// Exchange the refresh token for a new access token. Returns false when the refresh
-// token itself is dead (password changed, session revoked, weeks offline), and drops
-// the session in that case so the caller falls back to the sign-in panel rather than
-// retrying forever.
+// Exchange the refresh token for a new access token. Returns false when it could not.
+// The session is dropped only when GoTrue refuses the refresh token itself (400/401/403:
+// password changed, session revoked), so the caller falls back to the sign-in panel.
+// An outage or a rate limit keeps it: the next request tries again.
 let _refreshing = null;
 function sbRefreshSession() {
     if (_refreshing) return _refreshing;          // concurrent syncs must not each refresh
@@ -191,7 +191,10 @@ function sbRefreshSession() {
     _refreshing = (async () => {
         const res  = await _authFetch('token?grant_type=refresh_token', { refresh_token: rt });
         const body = await res.json().catch(() => ({}));
-        if (!res.ok || !body.access_token) { _storeSession(null); return false; }
+        if (!res.ok || !body.access_token) {
+            if ([400, 401, 403].includes(res.status)) _storeSession(null);
+            return false;
+        }
         _storeSession(body);
         return true;
     })().catch(() => false).finally(() => { _refreshing = null; });
