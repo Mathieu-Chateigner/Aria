@@ -333,6 +333,15 @@
                 </div>
                 <div id="inv-editor-list"></div>
                 <button class="add-skill-btn inv-add-btn" onclick="addInventoryRow()">+ Ajouter un objet</button>
+                <!-- Coffres communs: shared by the table, prepared by the GM (renderTableStashes) -->
+                <div id="inv-stashes-wrap" style="display:none;margin-top:26px;">
+                    <div class="section-header">
+                        <span class="section-title">Coffres communs</span>
+                        <div class="section-rule"></div>
+                    </div>
+                    <div class="stash-note" id="inv-stashes-note">MJ absent : lecture seule.</div>
+                    <div id="inv-stashes"></div>
+                </div>
             </div>
 
             <!-- NOTES -->

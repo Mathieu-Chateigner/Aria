@@ -68,6 +68,8 @@ html, body { height: 100%; background: var(--ink); color: var(--text); font-fami
 
 .editor-widget { position: absolute; border: 1px dashed var(--line2); border-radius: 3px; cursor: move; user-select: none; background: rgba(10,12,17,0.45); overflow: visible; display: flex; align-items: center; justify-content: center; font-family: ui-monospace, Menlo, monospace; font-size: 9px; letter-spacing: .08em; text-transform: uppercase; color: var(--dim); text-align: center; z-index: 1; }
 .editor-widget.selected { border: 1.5px solid var(--ember); border-radius: 4px; box-shadow: 0 0 0 3px var(--embersoft); z-index: 10; }
+.editor-widget.image-widget:not(.selected) { z-index: 0; }
+.editor-widget.image-widget { background-size: cover; background-position: center; }
 .editor-widget.event-widget { border-color: rgba(169,139,221,0.5); background: var(--violetsoft); }
 .editor-widget.event-widget.selected { border-color: var(--ember); }
 .widget-label { pointer-events: none; padding: 2px 4px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; max-width: 100%; }

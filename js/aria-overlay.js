@@ -1051,6 +1051,13 @@ function renderWidgetContent(widget) {
             return `<div class="ow-list">${p.potions.slice(0, cfg.maxItems || 8).map(pt => `<div class="ow-list-item"><span class="ow-list-name">${esc(pt.name)}</span><span class="ow-list-value">×${esc(pt.qty ?? 1)}</span></div>`).join('')}</div>`;
         }
         case 'custom_text': return `<div class="ow-custom-text">${esc(cfg.content || '')}</div>`;
+        case 'image': {
+            // Only this project's public storage: a layout row is anon-readable, and
+            // an outside URL would let it point OBS at anything.
+            const src = String(cfg.src || '');
+            const ok = src.startsWith(SUPABASE_URL + '/storage/v1/object/public/') && !/[\s"'<>]/.test(src);
+            return ok ? `<img class="ow-image" src="${esc(src)}" alt="">` : '';
+        }
         case 'campaign_name': return `<div class="ow-campaign-name">${esc(cfg.content || '—')}</div>`;
         case 'player_hp_summary': {
             if (!presenceCache.size) return '<div class="ow-list">—</div>';
@@ -1134,10 +1141,14 @@ function renderWidgetLayer() {
         el.style.height  = widget.h + '%';
         el.style.opacity = widget.config?.opacity ?? 1;
         el.style.fontSize = (widget.config?.fontSize ?? 14) + 'px';
+        // Nodes are appended in creation order and never moved, so an image added
+        // last would cover the rest: images sit below every other widget.
+        el.style.zIndex = widget.type === 'image' ? '0' : '1';
         // Cameras go through the shared sync so a live, correctly-pointed iframe is
         // left untouched; everything else is cheap to re-render wholesale.
         if (widget.type === 'map')         syncMapWidget(el, widget);
         else if (widget.type === 'camera') syncCameraWidget(el, widget, live);
+        else if (widget.type === 'image') { const h = renderWidgetContent(widget); if (el.dataset.html !== h) { el.innerHTML = h; el.dataset.html = h; } }
         else                               el.innerHTML = renderWidgetContent(widget);
     }
     applyEventWidgetPosition('pos-roll-card', 'roll_card');
@@ -1156,6 +1167,7 @@ function updateWidgetData() {
         if (!widget) return;
         if (widget.type === 'camera') return;
         if (widget.type === 'map') return;   // updated by aria-map, not by presence
+        if (widget.type === 'image') return; // static; re-setting it would reload it on stream
         el.innerHTML = renderWidgetContent(widget);
     });
 }

@@ -950,3 +950,116 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
 
 .chat-mute { background: none; border: 1px solid var(--line); border-radius: 4px; cursor: pointer; padding: 0 8px; }
 .chat-mute:hover { border-color: var(--gold); }
+
+/* ── Inventory rows, quantity steppers and money boxes: the player's Inventaire and
+   the shared stashes (Coffres) on both panels. ── */
+.inv-row {
+    display: grid;
+    grid-template-columns: 1fr 120px 28px;
+    gap: 12px;
+    align-items: center;
+    padding: 10px 15px;
+    border-bottom: 1px solid var(--line);
+}
+.inv-row:last-child { border-bottom: none; }
+.inv-name-input {
+    background: none;
+    border: none;
+    color: var(--text);
+    font-family: 'Archivo', sans-serif;
+    font-size: 15px;
+    padding: 4px 2px;
+    outline: none;
+    border-bottom: 1px solid transparent;
+    transition: border-color 0.18s;
+}
+.inv-name-input:focus { border-bottom-color: var(--line2); }
+.inv-name-input::placeholder { color: var(--faint); }
+.inv-vials-name { font-family: 'Cormorant Garamond', serif; font-style: italic; font-size: 15px; color: var(--dim); padding: 4px 2px; }
+/* Quantity stepper — − value + */
+.inv-qty-ctrl { display: flex; align-items: center; justify-content: center; gap: 10px; }
+.inv-qty-val {
+    font-family: 'Archivo', sans-serif;
+    font-variant-numeric: tabular-nums;
+    font-weight: 600;
+    font-size: 16px;
+    color: var(--text);
+    min-width: 24px;
+    text-align: center;
+}
+.qty-btn {
+    background: none;
+    border: none;
+    color: var(--dim);
+    font-family: 'Archivo', sans-serif;
+    font-size: 15px;
+    line-height: 1;
+    width: 24px;
+    height: 24px;
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 3px;
+    cursor: pointer;
+    transition: color 0.15s, background 0.15s;
+}
+.qty-btn:hover:not(:disabled) { color: var(--gold-light); background: rgba(var(--accent-rgb), .12); }
+.qty-btn:disabled { opacity: 0.3; cursor: not-allowed; }
+.inv-add-btn { margin-top: 14px; }
+/* Money — one box per denomination, label + (− value +), value editable */
+.inv-money-grid { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
+.money-box {
+    flex: 1;
+    min-width: 150px;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    background: var(--panel);
+    border: 1px solid var(--line);
+    border-radius: 3px;
+    padding: 12px 16px;
+}
+.money-box-label {
+    font-family: ui-monospace, Menlo, monospace;
+    font-size: 10px;
+    letter-spacing: .18em;
+    text-transform: uppercase;
+    color: var(--faint);
+    white-space: nowrap;
+    display: flex;
+    align-items: center;
+    gap: 5px;
+}
+.money-box-dot { font-size: 11px; }
+.money-box-ctrl { display: flex; align-items: center; gap: 8px; }
+.money-box-input {
+    width: 48px;
+    background: none;
+    border: none;
+    text-align: center;
+    font-family: 'Archivo', sans-serif;
+    font-variant-numeric: tabular-nums;
+    font-size: 22px;
+    font-weight: 700;
+    color: var(--gold-light);
+    outline: none;
+}
+
+/* Shared stashes (Coffres) */
+.stash-card { border: 1px solid var(--line); border-radius: 4px; padding: 12px 14px; margin-bottom: 14px; background: var(--panel); }
+.stash-card .money-box { background: var(--bg); padding: 8px 12px; min-width: 130px; }
+.stash-card .inv-money-grid { margin-bottom: 8px; }
+.stash-card .inv-row { padding: 6px 4px; }
+.stash-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
+.stash-name { font-family: 'Cormorant Garamond', serif; font-size: 20px; font-style: italic; color: var(--warm); flex: 1; }
+.stash-name-input { flex: 1; font-family: 'Cormorant Garamond', serif; font-size: 20px; font-style: italic; }
+.stash-vis { font-size: 12px; color: var(--dim); display: flex; align-items: center; gap: 5px; white-space: nowrap; }
+.stash-add { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: 6px 4px 0; }
+.stash-add-btn {
+    font-family: 'Archivo', sans-serif; font-size: 12px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
+    background: none; border: none; color: var(--gold); padding: 8px 12px; border-radius: 3px; cursor: pointer; white-space: nowrap;
+}
+.stash-add-btn:hover { color: var(--gold-light); }
+.stash-note { font-size: 12px; color: var(--dim); font-style: italic; margin-bottom: 10px; }
+.stash-empty { font-size: 13px; color: var(--faint); font-style: italic; padding: 6px 4px; }

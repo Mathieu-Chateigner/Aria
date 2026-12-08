@@ -22,8 +22,8 @@ global.localStorage = {
 };
 const src = fs.readFileSync(__dirname + '/aria-roll.js', 'utf8') + '\n' + fs.readFileSync(__dirname + '/aria-shared.js', 'utf8');
 global.SUPABASE_URL = 'https://proj.supabase.co';
-const { rollDiceFormula, rollPassesFilter, rollType, append, makeCamera, makeChat, _fileUrl, generateJoinCode, noteLines } =
-    new Function(src + '\nreturn { rollDiceFormula, rollPassesFilter, rollType, append, makeCamera, makeChat, _fileUrl, generateJoinCode, noteLines };')();
+const { rollDiceFormula, rollPassesFilter, rollType, append, makeCamera, makeChat, _fileUrl, generateJoinCode, noteLines, applyStashOp } =
+    new Function(src + '\nreturn { rollDiceFormula, rollPassesFilter, rollType, append, makeCamera, makeChat, _fileUrl, generateJoinCode, noteLines, applyStashOp };')();
 
 // ── Shared file URLs ─────────────────────────────────────────────────────────
 // Only our own public storage: a file grant is remote-controlled.
@@ -315,6 +315,30 @@ assert.strictEqual(dark.advertisedId(), '');
     assert.deepStrictEqual(l.map(x => x.bullet), [true, false, false, false]);
     assert.deepStrictEqual(l[0].runs, [{ t: 'item' }]);
     assert.deepStrictEqual(l[3].runs, [{ t: '  indent ' }]);
+}
+
+// Coffres: ops are clamped deltas; a player reaches visible stashes only
+{
+    const st = () => [{ id: 's1', visible: true, items: [{ id: 'i1', name: 'Corde', qty: 2 }], money: {} },
+                      { id: 's2', visible: false, items: [], money: {} }];
+    let s = st();
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: 1 }, 'ancient'));
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: 1 }, 'ancient'));
+    assert.strictEqual(s[0].items[0].qty, 4);                      // two clicks add up
+    applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: -99 }, 'ancient');
+    assert.strictEqual(s[0].items[0].qty, 0);                      // floored at 0
+    assert.ok(!applyStashOp(s, { stash: 's2', t: 'item-add', name: 'x' }, 'ancient'));  // hidden
+    assert.ok(applyStashOp(s, { stash: 's2', t: 'item-add', name: 'x' }, 'ancient', { gm: true }));
+    assert.ok(!applyStashOp(s, { stash: 's1', t: 'money', key: 'francs', d: 5 }, 'ancient'));
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'money', key: 'orbe', d: 5 }, 'ancient'));
+    applyStashOp(s, { stash: 's1', t: 'money', key: 'orbe', d: -1e9 }, 'ancient');
+    assert.strictEqual(s[0].money.orbe, 0);
+    assert.ok(!applyStashOp(s, { stash: 's1', t: 'money', key: 'orbe', d: 'x' }, 'ancient'));
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'item-add', name: '  ' + 'a'.repeat(200) }, 'ancient'));
+    assert.strictEqual(s[0].items[1].name.length, 80);
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'item-del', item: 'i1' }, 'ancient'));
+    assert.ok(!applyStashOp(s, { stash: 's1', t: '__proto__' }, 'ancient'));
+    assert.ok(!applyStashOp(s, null, 'ancient'));
 }
 
 console.log('aria-shared self-check: all assertions passed');

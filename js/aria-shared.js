@@ -2282,6 +2282,135 @@ let paneWeights = [100];
 let focusIdx = 0;
 
 // ═══════════════════════════════════════════
+//  COFFRES — shared inventories (a ship's cargo and purse, a group chest…)
+// ═══════════════════════════════════════════
+// The GM prepares them (Coffres tab); players see the visible ones in their Inventaire.
+// The rows are the GM's (RLS), so the GM is the only writer: a player's click is a
+// `stash-op` the GM applies with applyStashOp, then republishes `stash-state`. Ops are
+// deltas, so two players clicking + at once add up instead of overwriting each other.
+// shortcut: with no GM connected, players read the last state and cannot edit.
+const STASH_COINS = {
+    ancient: [
+        { key: 'couronne', label: 'Couronne', color: '#eca456' },
+        { key: 'orbe',     label: 'Orbe',     color: '#b8c4cc' },
+        { key: 'sceptre',  label: 'Sceptre',  color: '#c87533' },
+        { key: 'sou',      label: 'Sou',      color: '#8a8a94' },
+    ],
+    contemporary: [{ key: 'francs', label: 'Francs', color: '' }],
+};
+function stashCoins(ariaType) { return STASH_COINS[ariaType === 'contemporary' ? 'contemporary' : 'ancient']; }
+
+// Apply one op to `stashes` in place; true when something changed. The one rule for
+// both panels: the GM runs it on its own clicks ({ gm: true }: hidden stashes too) and
+// on the players' `stash-op` (visible stashes only). Everything remote is clamped.
+function applyStashOp(stashes, op, ariaType, { gm = false } = {}) {
+    const o = op || {};
+    const s = (stashes || []).find(x => x.id === o.stash && (gm || x.visible));
+    if (!s) return false;
+    s.items ||= []; s.money ||= {};
+    const name = v => String(v ?? '').trim().slice(0, 80);
+    const clamp = (v, lo, hi) => Math.max(lo, Math.min(hi, v));
+    const d = Math.trunc(_finiteNum(o.d) ?? 0);
+    const it = s.items.find(i => i.id === o.item);
+    switch (o.t) {
+        case 'item-add': {
+            const n = name(o.name);
+            if (!n || s.items.length >= 200) return false;
+            s.items.push({ id: uid(), name: n, qty: 1 });
+            return true;
+        }
+        case 'item-qty':
+            if (!it || !d) return false;
+            it.qty = clamp((it.qty || 0) + clamp(d, -1000, 1000), 0, 99999);
+            return true;
+        case 'item-name': {
+            const n = name(o.name);
+            if (!it || !n || n === it.name) return false;
+            it.name = n;
+            return true;
+        }
+        case 'item-del':
+            if (!it) return false;
+            s.items.splice(s.items.indexOf(it), 1);
+            return true;
+        case 'money':
+            if (!d || !stashCoins(ariaType).some(c => c.key === o.key)) return false;
+            s.money[o.key] = clamp((s.money[o.key] || 0) + clamp(d, -1e6, 1e6), 0, 1e9);
+            return true;
+    }
+    return false;
+}
+
+// The +/- quantity control of an inventory, vials or stash row.
+function qtyCtrl(value, dec, inc, decDisabled, incDisabled) {
+    return el('div', { className: 'inv-qty-ctrl' },
+        el('button', { className: 'qty-btn', textContent: '−', disabled: !!decDisabled, onclick: dec }),
+        el('span', { className: 'inv-qty-val', textContent: value }),
+        el('button', { className: 'qty-btn', textContent: '+', disabled: !!incDisabled, onclick: inc }));
+}
+
+// One stash: purse, items, add field. `onOp(op)` sends the op (GM: apply it; player:
+// publish it). `head` replaces the title (the GM's rename / visible / delete tools).
+function stashCard(s, ariaType, onOp, { readOnly = false, head = null } = {}) {
+    const m = s.money || {};
+    const op = o => onOp({ stash: s.id, ...o });
+    const coin = c => el('div', { className: 'money-box' },
+        el('span', { className: 'money-box-label', textContent: c.label },
+            c.color && el('span', { className: 'money-box-dot', style: { color: c.color }, textContent: '●' })),
+        el('div', { className: 'money-box-ctrl' },
+            el('button', { className: 'qty-btn', textContent: '−', disabled: readOnly, onclick: () => op({ t: 'money', key: c.key, d: -1 }) }),
+            el('input', { className: 'money-box-input', type: 'text', inputMode: 'numeric', value: m[c.key] ?? 0, disabled: readOnly,
+                dataset: { v: String(m[c.key] ?? 0) },
+                oninput: e => { e.target.value = e.target.value.replace(/[^0-9]/g, ''); },
+                onchange: e => { e.target.dataset.v = e.target.value; op({ t: 'money', key: c.key, d: (parseInt(e.target.value) || 0) - (m[c.key] || 0) }); } }),
+            el('button', { className: 'qty-btn', textContent: '+', disabled: readOnly, onclick: () => op({ t: 'money', key: c.key, d: 1 }) })));
+    const add = el('input', { className: 'inv-name-input', placeholder: 'Nouvel objet…', maxLength: 80, dataset: { v: '', add: '1', stash: s.id } });
+    // Emptied before the op: a GM applies it at once, and a field still holding text
+    // would hold the re-render back (see renderStashList).
+    const doAdd = () => { const name = add.value.trim(); add.value = ''; if (name) op({ t: 'item-add', name }); };
+    add.onkeydown = e => { if (e.key === 'Enter') doAdd(); };
+    const items = s.items || [];
+    return el('div', { className: 'stash-card' },
+        el('div', { className: 'stash-head' }, head || el('span', { className: 'stash-name', textContent: s.name || 'Coffre' })),
+        el('div', { className: 'inv-money-grid' }, stashCoins(ariaType).map(coin)),
+        items.length ? items.map(it => el('div', { className: 'inv-row' },
+            el('input', { className: 'inv-name-input', value: it.name || '', maxLength: 80, disabled: readOnly, dataset: { v: it.name || '' },
+                onchange: e => { e.target.dataset.v = e.target.value; op({ t: 'item-name', item: it.id, name: e.target.value }); } }),
+            qtyCtrl(it.qty ?? 0, () => op({ t: 'item-qty', item: it.id, d: -1 }), () => op({ t: 'item-qty', item: it.id, d: 1 }),
+                readOnly || !it.qty, readOnly),
+            readOnly ? el('span') : el('button', { className: 'del-btn', textContent: '✕', title: 'Retirer',
+                onclick: () => op({ t: 'item-del', item: it.id }) })))
+            : el('div', { className: 'stash-empty', textContent: 'Vide.' }),
+        !readOnly && el('div', { className: 'stash-add' }, add,
+            el('button', { className: 'stash-add-btn', textContent: '+ Ajouter', onclick: doAdd })));
+}
+
+// Render a list of stashes into `box`. A state arriving while a field holds unsent
+// text (its value differs from the rendered one, `data-v`) waits for it to lose focus,
+// or it would eat the text. The add field keeps the focus across the re-render, so
+// items can be added one after another.
+function renderStashList(box, stashes, ariaType, onOp, opts = {}) {
+    if (!box) return;
+    const a = document.activeElement;
+    const inBox = a?.tagName === 'INPUT' && box.contains(a);
+    if (inBox && a.type !== 'checkbox' && a.value !== (a.dataset.v ?? '')) {
+        box._stashLater = () => renderStashList(box, stashes, ariaType, onOp, opts);
+        if (!box._stashBound) {
+            box._stashBound = true;
+            box.addEventListener('focusout', () => setTimeout(() => {
+                if (box.contains(document.activeElement)) return;
+                const later = box._stashLater; box._stashLater = null; later?.();
+            }));
+        }
+        return;
+    }
+    box._stashLater = null;
+    const refocus = inBox && a.dataset.add ? a.dataset.stash : null;
+    fill(box, (stashes || []).map(s => stashCard(s, ariaType, onOp, { readOnly: opts.readOnly, head: opts.head?.(s) })));
+    if (refocus) [...box.querySelectorAll('input[data-add]')].find(i => i.dataset.stash === refocus)?.focus();
+}
+
+// ═══════════════════════════════════════════
 //  DRAWER LAYOUT — vue de jeu (specs/2026-11-25-vue-de-jeu-design.md)
 // ═══════════════════════════════════════════
 // Replaces the split panes when the panel sets ARIA.drawers(). The same .tab-content
@@ -2328,6 +2457,8 @@ function mountPlayRail(spec) {
         b.onclick = () => toggleDrawer(id);   // replaces the inline switchTab()
         rail.appendChild(b);
     });
+    mountDrawerGrip();
+    mountSideFold();
     document.addEventListener('keydown', e => {
         // Esc first puts a map tool down (ARIA.escape), then closes the drawer.
         if (e.key === 'Escape' && (ARIA.escape?.() || closeDrawer())) { e.preventDefault(); return; }
@@ -2343,6 +2474,70 @@ function mountPlayRail(spec) {
         if (b) { e.preventDefault(); b.click(); }
     });
 }
+// Drawer width: a grip on the drawer's right edge, one width per pane, per browser
+// (`aria-drawer-w` = { paneId: px }); double-click forgets it. The centre makes room
+// (margin = --drawer-w, kept equal to the drawer's real width by a ResizeObserver)
+// instead of sitting under the drawer.
+const _drawerWidths = (() => { try { return JSON.parse(localStorage.getItem('aria-drawer-w') || '{}'); } catch { return {}; } })();
+const _drawerRO = typeof ResizeObserver === 'undefined' ? null : new ResizeObserver(([e]) => {
+    document.querySelector('.main')?.style.setProperty('--drawer-w', e.target.offsetWidth + 'px');
+});
+function mountDrawerGrip() {
+    const main = document.querySelector('.main');
+    const grip = el('div', { className: 'drawer-grip', title: 'Glisser pour élargir · double-clic : largeur par défaut' });
+    main.append(grip);
+    const save = () => { try { localStorage.setItem('aria-drawer-w', JSON.stringify(_drawerWidths)); } catch {} };
+    grip.addEventListener('pointerdown', e => {
+        const pane = drawerPane && document.getElementById(drawerPane);
+        if (!pane || e.button !== 0) return;
+        e.preventDefault();
+        grip.setPointerCapture(e.pointerId);
+        grip.classList.add('dragging');
+        const x0 = e.clientX, w0 = pane.offsetWidth;
+        const move = ev => { pane.style.width = Math.max(320, w0 + ev.clientX - x0) + 'px'; };
+        const end = () => {
+            grip.removeEventListener('pointermove', move);
+            grip.removeEventListener('pointerup', end);
+            grip.removeEventListener('pointercancel', end);
+            grip.classList.remove('dragging');
+            _drawerWidths[pane.id] = pane.offsetWidth;   // after the CSS max-width clamp
+            save();
+        };
+        grip.addEventListener('pointermove', move);
+        grip.addEventListener('pointerup', end);
+        grip.addEventListener('pointercancel', end);
+    });
+    grip.addEventListener('dblclick', () => {
+        if (!drawerPane) return;
+        delete _drawerWidths[drawerPane]; save();
+        document.getElementById(drawerPane).style.width = '';
+    });
+}
+
+// The right column (table thread / roll feed) folds to a thin strip, per browser
+// (`aria-side-folded`). A dot marks what arrived while it was folded.
+function mountSideFold() {
+    const main = document.querySelector('.main'), side = document.getElementById('play-side');
+    if (!side) return;
+    const btn = el('button', { className: 'play-fold', type: 'button' });
+    const sync = () => {
+        const folded = main.classList.contains('side-folded');
+        btn.textContent = folded ? '‹' : '›';
+        btn.title = folded ? 'Déplier le fil' : 'Replier le fil';
+        if (!folded) btn.classList.remove('unread');
+    };
+    btn.onclick = () => {
+        main.classList.toggle('side-folded');
+        try { localStorage.setItem('aria-side-folded', main.classList.contains('side-folded') ? '1' : ''); } catch {}
+        sync();
+    };
+    try { main.classList.toggle('side-folded', localStorage.getItem('aria-side-folded') === '1'); } catch {}
+    new MutationObserver(() => { if (main.classList.contains('side-folded')) btn.classList.add('unread'); })
+        .observe(side, { childList: true, subtree: true });
+    main.append(btn);
+    sync();
+}
+
 // Below 1280 px the vue de jeu does not fit: a screen over everything says so and
 // offers a page that does (the Fiche for a player, the Accueil for the GM). CSS decides
 // when it shows; `href()` is read on click, once the campaign is known.
@@ -2407,7 +2602,11 @@ function applyDrawerLayout() {
         t.classList.toggle('drawer-pane', t.id === drawerPane);
         t.classList.remove('split-primary');
         t.style.gridColumn = ''; t.style.gridRow = '';
+        t.style.width = t.id === drawerPane && _drawerWidths[t.id] ? _drawerWidths[t.id] + 'px' : '';
     });
+    _drawerRO?.disconnect();
+    const dp = drawerPane && document.getElementById(drawerPane);
+    if (dp) _drawerRO?.observe(dp);
 }
 
 // Restore the persisted pane layout. Called from ARIA.configure(), once the panel

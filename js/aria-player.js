@@ -227,6 +227,7 @@ let mapNotes = {};   // { poiId: text } — private, never leaves character_stat
 // that refreshed, are one participant; the newest `ts` wins.
 let peerCameras = new Map(); // charId → { name, streamId }
 let gmStreamId = '';
+let tableStashes = [];  // the campaign's shared Coffres, as the GM last published them
 let gmOnline = false;   // a request sent with no GM in the set waits for an answer nobody got
 let vdoRoom = '';
 let vdoRoomPassword = '';
@@ -254,7 +255,7 @@ const cam = makeCamera({
 let ablyInstance = null;
 let currentHP = null;
 const knownPlayers = {}; // { charId: { name } } — other players, from the presence set
-let soignerTarget = null; // null = self, or { playerId, name }
+let soignerTarget = null; // null = self, { charId, name } a player, or { other: true, name }
 let soignerPct = 0;
 
 // Card state — initialized after character selection
@@ -378,6 +379,7 @@ const CHAR_KEYS = {
     mapNotes: 'aria-map-notes-',
     streams: 'aria-known-streams-',   // read by the overlay editor's camera picker
     players: 'aria-known-players-',   // read by the overlay editor's "Joueur lié" picker
+    stashes: 'aria-stashes-',         // last Coffres state from the GM, read-only without one
 };
 const _CHAR_KEY_PREFIXES = Object.values(CHAR_KEYS);
 
@@ -740,6 +742,7 @@ function initApp() {
     cam.loadOff();
     playerTabs = JSON.parse(localStorage.getItem(charKey('tabs')) || '{"cards":false,"alchemy":false}');
     playerFiles = JSON.parse(localStorage.getItem(charKey('files')) || '[]');
+    try { tableStashes = JSON.parse(localStorage.getItem(charKey('stashes')) || '[]'); } catch { tableStashes = []; }
     initCurrentHP();
     renderAll();
     deck.mount();
@@ -1798,13 +1801,6 @@ function copyCampaignCode() {
     if (codeEl) { const prev = codeEl.textContent; codeEl.textContent = 'Copié'; setTimeout(() => { codeEl.textContent = prev; }, 1000); }
 }
 
-const MONEY_COINS = [
-    { key: 'couronne', label: 'Couronne', color: '#eca456' },
-    { key: 'orbe',     label: 'Orbe',     color: '#b8c4cc' },
-    { key: 'sceptre',  label: 'Sceptre',  color: '#c87533' },
-    { key: 'sou',      label: 'Sou',      color: '#8a8a94' },
-];
-
 // Render the combat sidebar as the design's three sections: Réactions · Protection · Armes.
 function renderCombatSidebar() {
     const body = document.getElementById('combat-sidebar-body');
@@ -2101,6 +2097,16 @@ function openSoignerTargetPicker(pct) {
         btn.onclick = () => { soignerTarget = { charId: id, name }; closeSoignerTargetPicker(); doRoll('Soigner', soignerPct); };
         container.appendChild(btn);
     });
+    // « Autre »: a PNJ, an animal, an absent player. Nothing is applied: the dice go to
+    // the table under that name and the GM applies the result.
+    const otherName = el('input', { className: 'free-input stm-other-name', maxLength: 40, placeholder: 'Nom (facultatif)' });
+    const rollOther = () => {
+        soignerTarget = { other: true, name: otherName.value.trim().slice(0, 40) || 'Autre' };
+        closeSoignerTargetPicker(); doRoll('Soigner', soignerPct);
+    };
+    otherName.onkeydown = e => { if (e.key === 'Enter') rollOther(); };
+    container.appendChild(el('div', { className: 'stm-other' },
+        el('button', { className: 'stm-btn', textContent: 'Autre…', onclick: rollOther }), otherName));
     document.getElementById('soigner-scrim').classList.add('show');
     document.getElementById('soigner-target-modal').classList.add('show');
 }
@@ -2124,11 +2130,15 @@ function applySoigner(success) {
     // Small delay so the float card resolves first, then roll the secondary die.
     setTimeout(() => {
         if (currentCharId !== charAtRoll) return;
+        // « Autre » target: the die is announced under its name, the GM applies it.
+        const to = target?.other ? ` → ${target.name}` : '';
         if (success) {
             const heal = rollDieValue(6);
-            publishRoll({ skillName: 'Soigner (soins)', threshold: null, roll: heal, success: null, char: character.name, bonusMalus: 0, playerId });
-            showOwnRoll({ skillName: 'Soigner (soins)', threshold: null, roll: heal });
-            if (!target) {
+            publishRoll({ skillName: 'Soigner (soins)' + to, threshold: null, roll: heal, success: null, char: character.name, bonusMalus: 0, playerId });
+            showOwnRoll({ skillName: 'Soigner (soins)' + to, threshold: null, roll: heal });
+            if (target?.other) {
+                showToast('gm-heal-toast', `♥ Soins : +${heal} PV → ${target.name}`);
+            } else if (!target) {
                 const max = getMaxHP();
                 const before = currentHP;
                 const after = Math.min(max, before + heal);
@@ -2145,9 +2155,11 @@ function applySoigner(success) {
             }
         } else {
             const dmg = rollDieValue(3);
-            publishRoll({ skillName: 'Soigner (blessure)', threshold: null, roll: dmg, success: null, char: character.name, bonusMalus: 0, playerId });
-            showOwnRoll({ skillName: 'Soigner (blessure)', threshold: null, roll: dmg });
-            if (!target) {
+            publishRoll({ skillName: 'Soigner (blessure)' + to, threshold: null, roll: dmg, success: null, char: character.name, bonusMalus: 0, playerId });
+            showOwnRoll({ skillName: 'Soigner (blessure)' + to, threshold: null, roll: dmg });
+            if (target?.other) {
+                showToast('gm-dmg-toast', `Blessure : -${dmg} PV → ${target.name}`);
+            } else if (!target) {
                 const max = getMaxHP();
                 const before = currentHP;
                 const after = Math.max(0, before - dmg);
@@ -2465,6 +2477,12 @@ function initAbly() {
                 }
                 return;
             }
+            if (msg.name === 'stash-state') {
+                tableStashes = Array.isArray(d.stashes) ? d.stashes.filter(x => x && _isIdToken(x.id)).slice(0, 30) : [];
+                localStorage.setItem(charKey('stashes'), JSON.stringify(tableStashes));
+                renderTableStashes();
+                return;
+            }
             if (msg.name === 'tab-config') {
                 if (d.charId !== myId) return;
                 console.log('[PLAYER] tab-config received:', JSON.stringify(d.tabs));
@@ -2545,6 +2563,7 @@ function initAbly() {
             if (msg.name === 'damage') { console.log('[PLAYER] GM damage received: -', d.damage, 'PV | HP:', d.hpBefore, '→', d.hpAfter, '/', d.maxHP); handleGMDamage(d); }
             if (msg.name === 'heal')   { console.log('[PLAYER] GM heal received: +',  d.amount,  'PV | HP:', d.hpBefore, '→', d.hpAfter, '/', d.maxHP); handleGMHeal(d); }
         });
+        ablyDamage.publish('stash-request', {});   // the GM answers with the Coffres
         ablyRolls.subscribe('roll', msg => {
             const d = msg.data;
             // Rolls still carry the per-tab `playerId` — it is what suppresses the
@@ -2689,7 +2708,8 @@ function applyPresenceSet(members) {
     const gm = [...byId].find(([id, d]) => id.startsWith('gm-') && d.role === 'gm')?.[1];
     const gmWas = gmOnline;
     gmOnline = !!gm;
-    if (gmWas !== gmOnline) renderMapTab();   // the move button is gated on it
+    if (gmWas !== gmOnline) { renderMapTab(); renderTableStashes(); }   // both gated on the GM
+    if (gmOnline && !gmWas) ablyDamage?.publish('stash-request', {});
     if (gm) campVdo = { room: gm.vdoRoom || '', password: gm.vdoRoomPassword || '' };
     const room = campVdo.room;
     const pw = campVdo.password;
@@ -2922,7 +2942,7 @@ function renderMoneyEditor() {
     fill(node, el('div', { className: 'inv-money-grid' },
         character.ariaType === 'contemporary'
             ? coinBox('francs', 'Francs', '')
-            : MONEY_COINS.map(c => coinBox(c.key, c.label, c.color))));
+            : STASH_COINS.ancient.map(c => coinBox(c.key, c.label, c.color))));
 }
 // Update a single money denomination value (from the editable field).
 function updateMoney(key, val) {
@@ -2944,29 +2964,29 @@ function bumpMoney(key, delta) {
     character.money[key] = Math.max(0, (character.money[key] || 0) + delta);
     commitCharacter({ editors: true });
 }
-// Render the inventory editor list with item rows and vials counter if alchemy is enabled.
+// Render the inventory editor list (the empty vials live in the Alchimie tab).
 function renderInventoryEditor() {
     renderMoneyEditor();
     const list = document.getElementById('inv-editor-list');
     if (!list) return;
     list.innerHTML = '';
     // Name stays editable; quantity is adjusted only via the +/- buttons.
-    const qtyCtrl = (value, dec, inc, decDisabled) => el('div', { className: 'inv-qty-ctrl' },
-        el('button', { className: 'qty-btn', textContent: '−', disabled: !!decDisabled, onclick: dec }),
-        el('span', { className: 'inv-qty-val', textContent: value }),
-        el('button', { className: 'qty-btn', textContent: '+', onclick: inc }));
     fill(list, (character.inventory || []).map((it, i) => el('div', { className: 'inv-row' },
         el('input', { className: 'inv-name-input', value: it.name || '', placeholder: "Nom de l'objet",
             oninput: e => { character.inventory[i].name = e.target.value; } }),
         qtyCtrl(it.qty || 1, () => bumpInventoryQty(i, -1), () => bumpInventoryQty(i, 1)),
         el('button', { className: 'del-btn', textContent: '✕', onclick: () => removeInventoryRow(i) }))));
-    if (playerTabs.alchemy) {
-        const v = character.vials ?? 0;
-        list.insertBefore(el('div', { className: 'inv-row inv-row-vials' },
-            el('span', { className: 'inv-vials-name', textContent: 'Fioles vides' }),
-            qtyCtrl(v, () => changeVials(-1), () => changeVials(1), v <= 0),
-            el('span')), list.firstChild);
-    }
+    renderTableStashes();
+}
+// The campaign's shared Coffres, under the personal inventory. Edits go to the GM,
+// who applies them and republishes; with no GM connected they are read-only.
+function renderTableStashes() {
+    const wrap = document.getElementById('inv-stashes-wrap');
+    if (!wrap) return;
+    wrap.style.display = tableStashes.length ? '' : 'none';
+    document.getElementById('inv-stashes-note').style.display = gmOnline ? 'none' : '';
+    renderStashList(document.getElementById('inv-stashes'), tableStashes, character?.ariaType,
+        op => ablyDamage?.publish('stash-op', op), { readOnly: !gmOnline });
 }
 // Adjust an inventory item's quantity via the +/- buttons (min 0).
 function bumpInventoryQty(i, delta) {
@@ -2990,6 +3010,11 @@ function renderPotions() {
     const vials = character.vials ?? 0;
 
     container.innerHTML = '';
+    // Empty vials sit here, next to the « Créer » buttons that spend them.
+    container.appendChild(el('div', { className: 'inv-row inv-row-vials' },
+        el('span', { className: 'inv-vials-name', textContent: 'Fioles vides' }),
+        qtyCtrl(vials, () => changeVials(-1), () => changeVials(1), vials <= 0),
+        el('span')));
 
     // Recipes section — card grid (design frame 09)
     if (recipes.length) {
@@ -3105,7 +3130,7 @@ function craftPotion(recipeIdx) {
     pendingCraft = recipe.id;
     doRoll(recipe.name, recipe.successChance || 0);
 }
-// Apply the craft roll result: add to stock on success, show toast, update inventory.
+// Apply the craft roll result: add to the alchemy stock on success (not the inventory), show a toast.
 function applyCraft(success, recipeId) {
     const charAtRoll = currentCharId; // bail if the user switches characters mid-delay
     setTimeout(() => {
@@ -3120,10 +3145,6 @@ function applyCraft(success, recipeId) {
             } else {
                 character.potions.push({ recipeId: recipe.id, name: recipe.name, qty: 1 });
             }
-            if (!character.inventory) character.inventory = [];
-            const invEntry = character.inventory.find(i => i.name === recipe.name);
-            if (invEntry) { invEntry.qty = (invEntry.qty || 0) + 1; }
-            else { character.inventory.push({ name: recipe.name, qty: 1 }); }
             showToast('gm-heal-toast', `${recipe.name} créée avec succès !`);
         } else {
             showToast('gm-dmg-toast', `Création échouée — fiole brisée`);
@@ -3141,13 +3162,11 @@ function removePotion(i) {
     saveCurrentCharacter();
     renderPotions();
 }
-// Consume one unit of a potion, decrement inventory, and show a toast.
+// Consume one unit of a potion and show a toast.
 function usePotion(i) {
     const p = character.potions[i];
     if (!p || !p.qty) return;
     p.qty--;
-    const invEntry = (character.inventory || []).find(it => it.name === p.name);
-    if (invEntry && invEntry.qty > 0) invEntry.qty--;
     saveCurrentCharacter();
     renderPotions();
     renderInventoryEditor();

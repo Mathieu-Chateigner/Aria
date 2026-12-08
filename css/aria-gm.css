@@ -1874,3 +1874,11 @@
     /* Let player-card stat badges wrap instead of being clipped */
     .pc-stats { flex-wrap: wrap; overflow: visible; }
 }
+
+/* A narrow drawer (vue de jeu, the grip or a 1280 screen) stacks the form rail over the
+   list instead of scrolling sideways. */
+@container (max-width: 760px) {
+    .gm-two-col { grid-template-columns: 1fr; }
+    .gm-col-rail { border-right: none; border-bottom: 1px solid var(--line2); }
+    .monsters-grid { grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr)); }
+}

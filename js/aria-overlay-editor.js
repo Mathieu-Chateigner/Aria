@@ -38,6 +38,8 @@ let snapToGrid    = false;
 let ablyClient    = null;
 let ablyChannel   = null;
 let autoSaveTimer = null;
+// Undo (Ctrl+Z): snapshots of `widgets` taken before each change, current scene only.
+let undoStack     = [];
 
 // Widget types whose render picks a single player from presence — 'character_name'
 // used to always show the first one connected. This is the list that gets a "Joueur
@@ -55,6 +57,7 @@ const WIDGET_DEFS = {
         { type: 'inventory',         label: 'Inventaire',            defaultW: 28, defaultH: 20 },
         { type: 'potions',           label: 'Potions',               defaultW: 25, defaultH: 15 },
         { type: 'custom_text',       label: 'Texte libre',           defaultW: 30, defaultH: 10 },
+        { type: 'image',             label: 'Image / fond',          defaultW: 100, defaultH: 100 },
         { type: 'map',               label: 'Carte',                 defaultW: 40, defaultH: 45 },
         { type: 'campaign_name',     label: 'Nom campagne',          defaultW: 30, defaultH: 8 },
         { type: 'player_hp_summary', label: 'PV joueurs (résumé)',   defaultW: 30, defaultH: 30 },
@@ -185,6 +188,7 @@ function switchScene(id) {
     sceneId = id;
     widgets = currentScene().widgets;
     selectedId = null;
+    undoStack = [];
     renderScenePicker();
     renderCanvas(); renderEffectToggles(); syncPropsPanel();
     document.getElementById('preview-frame').src = buildPreviewUrl();
@@ -234,6 +238,7 @@ function bindTopbarButtons() {
     renderScenePicker();
     bindSceneButtons();
     document.getElementById('btn-save').addEventListener('click', saveConfig);
+    document.getElementById('btn-undo').addEventListener('click', undo);
     document.getElementById('btn-grid-snap').addEventListener('click', () => {
         snapToGrid = !snapToGrid;
         document.getElementById('btn-grid-snap').classList.toggle('active', snapToGrid);
@@ -285,7 +290,7 @@ function renderEffectToggles() {
         cb.checked = widgets.some(w => w.type === def.type);
         cb.addEventListener('change', () => {
             if (cb.checked) addWidget(def.type, 0, 0);
-            else widgets = widgets.filter(w => w.type !== def.type);
+            else { pushUndo(); widgets = widgets.filter(w => w.type !== def.type); }
             scheduleAutoSave();
         });
         row.appendChild(cb);
@@ -299,6 +304,7 @@ function addWidget(type, x, y) {
     const allDefs = [...WIDGET_DEFS.persistent, ...WIDGET_DEFS.event];
     const def = allDefs.find(d => d.type === type);
     if (!def) return;
+    pushUndo();
     const widget = {
         id: crypto.randomUUID(),
         type,
@@ -311,11 +317,26 @@ function addWidget(type, x, y) {
     if (['skills','inventory','potions','roll_history','player_hp_summary','player_stats',
          'player_inventory','player_skills','monster_list'].includes(type)) widget.config.maxItems = 8;
     if (type === 'camera') widget.config.streamId = '';
+    if (type === 'image') { widget.x = 0; widget.y = 0; widget.config.src = ''; }
     lockEventRatio(widget, 'w');
     widgets.push(widget);
     renderCanvas();
     if (!TOGGLE_ONLY_TYPES.has(type)) selectWidget(widget.id);
     scheduleAutoSave();
+}
+
+// Remember the layout before a change, for Ctrl+Z.
+function pushUndo(snap = JSON.stringify(widgets)) {
+    if (undoStack[undoStack.length - 1] === snap) return;
+    undoStack.push(snap);
+    if (undoStack.length > 50) undoStack.shift();
+}
+function undo() {
+    if (!undoStack.length) return;
+    widgets = JSON.parse(undoStack.pop());
+    currentScene().widgets = widgets;
+    if (!widgets.some(w => w.id === selectedId)) selectedId = null;
+    renderCanvas(); renderEffectToggles(); syncPropsPanel(); scheduleAutoSave();
 }
 
 // Snap a percentage value to the nearest grid step when grid snap is enabled.
@@ -406,7 +427,9 @@ function renderCanvas() {
     for (const widget of widgets) {
         if (TOGGLE_ONLY_TYPES.has(widget.type)) continue;
         const el = document.createElement('div');
-        el.className = 'editor-widget' + (widget.category === 'event' ? ' event-widget' : '');
+        el.className = 'editor-widget' + (widget.category === 'event' ? ' event-widget' : '')
+                     + (widget.type === 'image' ? ' image-widget' : '');
+        if (widget.type === 'image' && /^https:\/\/[^\s"'()\\]+$/.test(widget.config?.src || '')) el.style.backgroundImage = `url("${widget.config.src}")`;
         if (widget.id === selectedId) el.classList.add('selected');
         el.dataset.id = widget.id;
         el.style.left = widget.x + '%'; el.style.top = widget.y + '%';
@@ -444,6 +467,7 @@ function startDrag(e, widgetId) {
     const rect = canvas.getBoundingClientRect();
     const widget = widgets.find(w => w.id === widgetId);
     const startX = e.clientX, startY = e.clientY, origX = widget.x, origY = widget.y;
+    const before = JSON.stringify(widgets);
 
     function onMove(e) {
         let x = origX + ((e.clientX - startX) / rect.width) * 100;
@@ -457,7 +481,10 @@ function startDrag(e, widgetId) {
         if (el) { el.style.left = widget.x + '%'; el.style.top = widget.y + '%'; }
         syncPropsPanel();
     }
-    function onUp() { showGuides([]); document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); scheduleAutoSave(); }
+    function onUp() {
+        showGuides([]); document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp);
+        if (JSON.stringify(widgets) !== before) { pushUndo(before); scheduleAutoSave(); }
+    }
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
     e.preventDefault();
@@ -471,6 +498,7 @@ function startResize(e, widgetId, handle) {
     const startX = e.clientX, startY = e.clientY;
     const { x: sx, y: sy, w: sw, h: sh } = widget;
     const MIN = 5;
+    const before = JSON.stringify(widgets);
 
     const cands = snapCands(widgetId);
 
@@ -511,7 +539,10 @@ function startResize(e, widgetId, handle) {
         if (el) { el.style.left = widget.x + '%'; el.style.top = widget.y + '%'; el.style.width = widget.w + '%'; el.style.height = widget.h + '%'; }
         syncPropsPanel();
     }
-    function onUp() { showGuides([]); document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp); scheduleAutoSave(); }
+    function onUp() {
+        showGuides([]); document.removeEventListener('mousemove', onMove); document.removeEventListener('mouseup', onUp);
+        if (JSON.stringify(widgets) !== before) { pushUndo(before); scheduleAutoSave(); }
+    }
     document.addEventListener('mousemove', onMove);
     document.addEventListener('mouseup', onUp);
     e.preventDefault();
@@ -554,6 +585,7 @@ function syncPropsPanel() {
         document.getElementById('prop-stream-id').value = widget.config?.streamId || '';
         refreshStreamPicker();
     }
+    document.getElementById('prop-image-wrap').style.display = widget.type === 'image' ? '' : 'none';
     const hasCharId = LINKABLE_TYPES.includes(widget.type);
     document.getElementById('prop-charid-wrap').style.display = hasCharId ? '' : 'none';
     if (hasCharId) refreshCharIdPicker(widget.config?.charId || '');
@@ -671,6 +703,7 @@ function bindPropsPanel() {
         document.getElementById(fieldId).addEventListener('change', () => {
             const widget = widgets.find(w => w.id === selectedId);
             if (!widget) return;
+            pushUndo();
             apply(widget, parseFloat(document.getElementById(fieldId).value) || 0);
             renderCanvas(); scheduleAutoSave();
         });
@@ -683,6 +716,8 @@ function bindPropsPanel() {
     applyNum('prop-font-size', (w, v) => { w.config.fontSize = Math.max(8, v); });
     applyNum('prop-maxitems',  (w, v) => { w.config.maxItems = Math.max(1, v); });
 
+    // A typed text or stream id is one undo step per visit to the field.
+    ['prop-content', 'prop-stream-id'].forEach(id => document.getElementById(id).addEventListener('focus', () => pushUndo()));
     document.getElementById('prop-content').addEventListener('input', () => {
         const widget = widgets.find(w => w.id === selectedId);
         if (!widget) return;
@@ -705,6 +740,7 @@ function bindPropsPanel() {
         if (!widget) return;
         const sid = document.getElementById('prop-stream-pick').value;
         if (!sid) return;   // '— choisir —' keeps whatever was typed manually
+        pushUndo();
         widget.config.streamId = sid;
         document.getElementById('prop-stream-id').value = sid;
         scheduleAutoSave();
@@ -713,6 +749,7 @@ function bindPropsPanel() {
     document.getElementById('prop-hidename').addEventListener('change', () => {
         const widget = widgets.find(w => w.id === selectedId);
         if (!widget) return;
+        pushUndo();
         widget.config.hideName = document.getElementById('prop-hidename').checked;
         renderCanvas(); scheduleAutoSave();
     });
@@ -720,21 +757,46 @@ function bindPropsPanel() {
     document.getElementById('prop-charid-pick').addEventListener('change', () => {
         const widget = widgets.find(w => w.id === selectedId);
         if (!widget) return;
+        pushUndo();
         widget.config.charId = document.getElementById('prop-charid-pick').value;
         scheduleAutoSave();
     });
 
     document.getElementById('btn-delete-widget').addEventListener('click', () => {
         if (!selectedId) return;
+        pushUndo();
         widgets = widgets.filter(w => w.id !== selectedId);
         selectedId = null; renderCanvas(); syncPropsPanel(); scheduleAutoSave();
+    });
+
+    // Image: uploaded to the owner's own storage path (the insert policy accepts
+    // <campaignId>/… for a GM, art/<charId>-… for a player), fresh name each time.
+    document.getElementById('prop-image-file').addEventListener('change', async e => {
+        const file = e.target.files[0];
+        e.target.value = '';
+        const widget = widgets.find(w => w.id === selectedId);
+        if (!file || !widget || widget.type !== 'image') return;
+        if (!/^image\//.test(file.type)) { alert('Choisissez une image.'); return; }
+        const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
+        const name = `overlay-${crypto.randomUUID()}.${ext}`;
+        const path = OWNER_TYPE === 'gm' ? `${OWNER_ID}/${name}` : `art/${OWNER_ID}-${name}`;
+        const hint = document.getElementById('prop-image-hint');
+        hint.textContent = 'Envoi…';
+        const url = await sbUploadPublic('campaign-files', path, file);
+        if (!url) { hint.textContent = "Échec de l'envoi (20 Mo max, jpg/png/webp)."; return; }
+        hint.textContent = '';
+        pushUndo();
+        widget.config.src = url;
+        renderCanvas(); scheduleAutoSave();
     });
 }
 
 document.addEventListener('keydown', e => {
-    if (e.key !== 'Delete' && e.key !== 'Backspace') return;
     if (document.activeElement.tagName === 'INPUT' || document.activeElement.tagName === 'TEXTAREA') return;
+    if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { e.preventDefault(); undo(); return; }
+    if (e.key !== 'Delete' && e.key !== 'Backspace') return;
     if (!selectedId) return;
+    pushUndo();
     widgets = widgets.filter(w => w.id !== selectedId);
     selectedId = null; renderCanvas(); syncPropsPanel(); scheduleAutoSave();
 });

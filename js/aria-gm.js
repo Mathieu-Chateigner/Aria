@@ -34,7 +34,7 @@ ARIA.configure({
 const GM_PLAY_RAIL = [
     ['tab-monsters', 'Monstres'], ['tab-players', 'Joueurs'], ['tab-music', 'Musique'],
     ['tab-files', 'Fichiers'], ['tab-gm-notes', 'Notes'], ['tab-alchemy', 'Alchimie'],
-    ['tab-cards', 'Cartes'], ['tab-map', 'Carte'], ['tab-chat', 'Messages'],
+    ['tab-cards', 'Cartes'], ['tab-stashes', 'Coffres'], ['tab-map', 'Carte'], ['tab-chat', 'Messages'],
     ['tab-gm-roll', null],   // its feed goes to the right column, its console to the bar
 ];
 
@@ -204,6 +204,7 @@ let gmClickHandlerRegistered = false;
 let renderPlayerCardsTimer = null;
 let renderMonstersTimer = null;
 let gmPotions = [];
+let gmStashes = [];   // Coffres: shared inventories, see applyStashOp in aria-shared.js
 let gmFiles = [];
 let gmMaps = [];          // [{ id, name, imageUrl, imagePath, sourceUrl, pois, positions }]
 let activeMapId = null;   // map shown to the table (local: campaign_maps has no flag for it)
@@ -292,6 +293,8 @@ async function insertCardHistory(cardId) {
 }
 
 const debouncedSyncPotions = _debouncedListSync(ENT.potion, () => gmPotions);
+
+const debouncedSyncStashes = _debouncedListSync(ENT.stash, () => gmStashes, true);
 
 const debouncedSyncFiles = _debouncedListSync(ENT.campaignFile, () => gmFiles);
 
@@ -387,6 +390,7 @@ async function _syncAllGMData() {
     for (const { id: cid } of campaigns) {
         await sbPutAll(ENT.monster,      _campJSON('monsters', cid, []), cid);
         await sbPutAll(ENT.potion,       _campJSON('potions',  cid, []), cid);
+        await sbPutAll(ENT.stash,        _campJSON('stashes',  cid, []), cid, true);
         await sbPutAll(ENT.campaignFile, _campJSON('files',    cid, []), cid);
         await sbPutAll(ENT.map, _campJSON('maps', cid, []), cid, true);
         // Music is grouped into playlists locally but stored flat — campaign_music
@@ -435,7 +439,7 @@ async function loadFromSupabase() {
         await Promise.all(campaigns.map(async c => {
             const scope = 'campaign_id=eq.' + encodeURIComponent(c.id) + '&select=*';
             const byPos = scope + '&order=position.asc';
-            const [mons, pots, files, kp, notes, music, maps] = await Promise.all([
+            const [mons, pots, files, kp, notes, music, maps, stashes] = await Promise.all([
                 sbSelectStrict(ENT.monster.table, scope),
                 sbSelectStrict(ENT.potion.table, scope),
                 sbSelectStrict(ENT.campaignFile.table, scope),
@@ -443,6 +447,9 @@ async function loadFromSupabase() {
                 sbSelectStrict(ENT.campaignNote.table, byPos),
                 sbSelectStrict(ENT.music.table, byPos),
                 sbSelectStrict(ENT.map.table, byPos),
+                // shortcut: until specs/campaign_stashes.sql has run, the table is missing;
+                // the read must not fail the whole load, so a failure keeps the local copy.
+                sbSelectStrict(ENT.stash.table, byPos).catch(e => { console.warn('[GM] stashes not loaded:', e); return null; }),
             ]);
             const store = (which, value) => localStorage.setItem(campKey(which, c.id), JSON.stringify(value));
             store('monsters', mons.map(m => fromRow(ENT.monster, m)));
@@ -454,6 +461,7 @@ async function loadFromSupabase() {
             store('knownPlayers', known);
             store('music', _mergeMusicGrouping(campKey('music', c.id), music.map(t => fromRow(ENT.music, t))));
             store('maps', maps.map(m => fromRow(ENT.map, m)));
+            if (stashes) store('stashes', stashes.map(x => fromRow(ENT.stash, x)));
         }));
         return true;
     } catch(e) { console.warn('[ARIA] GM load failed:', e); return false; }
@@ -478,6 +486,7 @@ const CAMP_KEYS = {
     maps:          'aria-gm-maps-',
     activeMap:     'aria-gm-active-map-',
     camera:        'aria-gm-camera-off-',
+    stashes:       'aria-gm-stashes-',
 };
 const _CAMPAIGN_KEY_PREFIXES = Object.values(CAMP_KEYS);
 
@@ -578,6 +587,7 @@ function loadCampaignState(id) {
     rollFeed    = JSON.parse(localStorage.getItem(rollsKey())     || '[]');
     cardHistory = JSON.parse(localStorage.getItem(cardHistKey()) || '[]');
     gmPotions   = JSON.parse(localStorage.getItem(potionsKey())  || '[]');
+    gmStashes   = JSON.parse(localStorage.getItem(campKey('stashes')) || '[]');
     gmFiles     = JSON.parse(localStorage.getItem(filesKey())    || '[]');
     gmMaps      = JSON.parse(localStorage.getItem(mapsKey()) || '[]');
     activeMapId = localStorage.getItem(activeMapKey()) || null;
@@ -761,6 +771,7 @@ function switchCampaign() {
         localStorage.setItem(cardHistKey(), JSON.stringify(cardHistory));
     }
     gmPotions = [];
+    gmStashes = [];
     gmFiles = [];
     monsterGroups = [];
     monsterGroupAssign = {};
@@ -839,6 +850,7 @@ function initApp() {
     renderRollFeed();
     renderCardHistory();
     renderGMPotions();
+    renderStashes();
     renderGmFiles();
     renderMusicTab();
     gmNotes.load();
@@ -991,6 +1003,15 @@ function initAbly() {
         // Same handshake for monster HP: it is only published when a monster changes,
         // so without this an overlay that started after the last edit shows nothing.
         ablyDamage.subscribe('monster-request', () => publishMonsterStateToOverlay());
+        // Coffres: a joining player asks for the state; a player's edit is an op this
+        // panel applies. Only from a player of this table (clientId bound by the token):
+        // an overlay token can publish here too and carries none.
+        ablyDamage.subscribe('stash-request', () => publishStashes());
+        ablyDamage.subscribe('stash-op', msg => {
+            if (!players.get(msg.clientId)?.online) return;
+            if (applyStashOp(gmStashes, msg.data, currentCampaignType)) saveStashes();
+        });
+        publishStashes();
         // Incoming move requests are remote-controlled — anyone holding the Ably key can
         // publish one — so charId is validated the same way handlePresence() validates it.
         ablyMap.subscribe('move-request', msg => {
@@ -1525,13 +1546,6 @@ function openPlayerDetails(charId) {
     const money = p.money || {};
     const vials = _finiteNum(p.vials) ?? 0;
     const showVials = tabs.alchemy && vials > 0;
-    const MONEY_COINS = [
-        { key: 'couronne', label: 'Couronne', color: '#eca456' },
-        { key: 'orbe',     label: 'Orbe',     color: '#b8c4cc' },
-        { key: 'sceptre',  label: 'Sceptre',  color: '#c87533' },
-        { key: 'sou',      label: 'Sou',      color: '#8a8a94' },
-    ];
-
     fill(document.getElementById('pdm-body'),
         section('Accès aux onglets', toggles(
             el('button', { className: 'pdm-tab-toggle' + (tabs.cards ? ' active' : ''), textContent: '🂠 Cartes',
@@ -1586,16 +1600,16 @@ function openPlayerDetails(charId) {
                 ? el('div', { className: 'pdm-coin-block' },
                     el('span', { className: 'pdm-coin-label', textContent: 'Francs' }),
                     el('span', { className: 'pdm-coin-val', textContent: money.francs ?? 0 }))
-                : MONEY_COINS.map(c => el('div', { className: 'pdm-coin-block' },
+                : STASH_COINS.ancient.map(c => el('div', { className: 'pdm-coin-block' },
                     el('span', { className: 'pdm-coin-dot', style: { color: c.color }, textContent: '●' }),
                     el('span', { className: 'pdm-coin-label', textContent: c.label }),
                     el('span', { className: 'pdm-coin-val', textContent: money[c.key] ?? 0 }))))),
 
-        (showVials || realInv.length) && section('Inventaire', el('div', { className: 'pdm-list' },
-            showVials && listRow('Fioles vides', `×${vials}`, { fontStyle: 'italic' }),
+        realInv.length && section('Inventaire', el('div', { className: 'pdm-list' },
             realInv.map(i => listRow(i.name, `×${i.qty ?? 1}`)))),
 
-        realPotions.length && section('Potions', el('div', { className: 'pdm-list' },
+        (showVials || realPotions.length) && section('Potions', el('div', { className: 'pdm-list' },
+            showVials && listRow('Fioles vides', `×${vials}`, { fontStyle: 'italic' }),
             realPotions.map(pot => el('div', { className: 'pdm-list-row' },
                 el('span', { className: 'pdm-list-name', textContent: pot.name },
                     pot.desc && el('span', { className: 'pdm-list-desc', textContent: ` — ${pot.desc}` }),
@@ -2641,6 +2655,50 @@ function importAlchemyFrom(sourceId, sourceName) {
     }));
     saveGMPotions();
     renderGMPotions();
+}
+
+// ── COFFRES ──────────────────────────────────
+// Shared inventories prepared here; the visible ones go to the players' Inventaire.
+// Every change, the GM's or a player's (stash-op), ends here: save, sync, publish.
+function saveStashes() {
+    if (!currentCampaignId) return;
+    localStorage.setItem(campKey('stashes'), JSON.stringify(gmStashes));
+    debouncedSyncStashes();
+    publishStashes();
+    renderStashes();
+}
+function publishStashes() {
+    if (ablyDamage && currentCampaignId) ablyDamage.publish('stash-state', { stashes: gmStashes.filter(s => s.visible) });
+}
+function gmStashOp(op) { if (applyStashOp(gmStashes, op, currentCampaignType, { gm: true })) saveStashes(); }
+function addStash() {
+    const input = document.getElementById('stash-new-name');
+    const name = input.value.trim().slice(0, 80);
+    if (!name || !currentCampaignId) return;
+    gmStashes.push({ id: uid(), name, visible: true, items: [], money: {} });
+    input.value = '';
+    saveStashes();
+}
+function removeStash(id) {
+    const s = gmStashes.find(x => x.id === id);
+    if (!s || !confirm(`Supprimer « ${s.name} » et tout son contenu ?`)) return;
+    sbDelete(ENT.stash.table, 'id=eq.' + encodeURIComponent(id));
+    gmStashes = gmStashes.filter(x => x.id !== id);
+    saveStashes();
+}
+function renderStashes() {
+    renderStashList(document.getElementById('gm-stash-list'), gmStashes, currentCampaignType, gmStashOp, {
+        head: s => [
+            el('input', { className: 'inv-name-input stash-name-input', value: s.name, maxLength: 80, dataset: { v: s.name },
+                onchange: e => { e.target.dataset.v = e.target.value; const n = e.target.value.trim().slice(0, 80); if (n) { s.name = n; saveStashes(); } } }),
+            el('label', { className: 'stash-vis', title: 'Visible et modifiable par les joueurs' },
+                el('input', { type: 'checkbox', checked: !!s.visible, onchange: e => { s.visible = e.target.checked; saveStashes(); } }),
+                'Partagé'),
+            el('button', { className: 'del-btn', textContent: '✕', title: 'Supprimer ce coffre', onclick: () => removeStash(s.id) }),
+        ],
+    });
+    const empty = document.getElementById('gm-stash-empty');
+    if (empty) empty.style.display = gmStashes.length ? 'none' : '';
 }
 
 // Grant or revoke a potion recipe for a player via Ably, toggling state.

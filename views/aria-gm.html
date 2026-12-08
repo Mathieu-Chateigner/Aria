@@ -140,6 +140,7 @@
                 <button class="tab-btn" data-tab="tab-gm-roll" onclick="switchTab('tab-gm-roll',this)">Jets</button>
                 <button class="tab-btn" data-tab="tab-cards" onclick="switchTab('tab-cards',this)">Cartes</button>
                 <button class="tab-btn" data-tab="tab-alchemy" onclick="switchTab('tab-alchemy',this)">Alchimie</button>
+                <button class="tab-btn" data-tab="tab-stashes" onclick="switchTab('tab-stashes',this)">Coffres</button>
                 <button class="tab-btn" data-tab="tab-files" onclick="switchTab('tab-files',this)">Fichiers</button>
                 <button class="tab-btn" data-tab="tab-music" onclick="switchTab('tab-music',this)">Musique</button>
                 <button class="tab-btn" id="tab-btn-chat" data-tab="tab-chat" onclick="switchTab('tab-chat',this)">Messages</button>
@@ -402,6 +403,21 @@
                 </div><!-- /.gm-two-col -->
             </div>
             <!-- ALCHIMIE — potion form as left rail + grimoire (design frame 16) -->
+            <!-- COFFRES — shared inventories (cargo, purse), prepared by the GM -->
+            <div class="tab-content" id="tab-stashes">
+                <div class="section-header">
+                    <span class="section-title">Coffres communs</span>
+                    <div class="section-rule"></div>
+                </div>
+                <div class="stash-note">Cargaison d'un navire, coffre du groupe… Un coffre « Partagé » s'affiche dans l'inventaire de chaque joueur, qui peut le modifier tant que vous êtes connecté.</div>
+                <div class="stash-add" style="margin-bottom:14px;">
+                    <input class="amf-input" id="stash-new-name" maxlength="80" placeholder="Nom du coffre (ex : Le Goéland — cale)" onkeydown="if(event.key==='Enter')addStash()" />
+                    <button class="stash-add-btn" onclick="addStash()">+ Nouveau coffre</button>
+                </div>
+                <div class="stash-empty" id="gm-stash-empty">Aucun coffre.</div>
+                <div id="gm-stash-list"></div>
+            </div>
+
             <div class="tab-content" id="tab-alchemy">
                 <div class="gm-two-col">
                 <div class="gm-col-rail">

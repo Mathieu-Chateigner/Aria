@@ -21,6 +21,7 @@
             <button id="btn-scene-url" class="btn-secondary" title="URL OBS de cette scène">📋 URL scène</button>
         </div>
         <div id="editor-actions">
+            <button id="btn-undo" class="btn-secondary" title="Annuler la dernière action (Ctrl+Z)">↶ Annuler</button>
             <button id="btn-grid-snap" class="btn-secondary" title="Activer/désactiver la grille">⊞ Grille</button>
             <button id="btn-save" class="btn-primary">Sauvegarder</button>
         </div>
@@ -67,6 +68,12 @@
                 <div id="prop-content-wrap" style="display:none">
                     <label class="props-label">Contenu</label>
                     <textarea id="prop-content" class="props-textarea"></textarea>
+                </div>
+
+                <div id="prop-image-wrap" style="display:none">
+                    <label class="props-label">Image</label>
+                    <input type="file" id="prop-image-file" class="props-input" accept="image/png,image/jpeg,image/webp">
+                    <div id="prop-image-hint" class="props-hint">Placée sous les autres widgets.</div>
                 </div>
 
                 <div id="prop-hidename-wrap" style="display:none">

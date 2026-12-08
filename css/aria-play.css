@@ -234,6 +234,43 @@ body.ui-play .content > #tab-free.drawer-pane,
 body.ui-play .content > #tab-notes.drawer-pane { padding: 0; }
 body.ui-play .content > .tab-content.map-tab.drawer-pane { display: flex; }
 
+/* ── Drawer width (grip) and the centre making room for it: the stage, its placeholder
+   and the roll row start after the drawer instead of sitting under it. --drawer-w is
+   the drawer's real width, set by aria-shared.js. ── */
+body.ui-play .content > .tab-content.drawer-pane { max-width: calc(100% - 200px); container-type: inline-size; }
+body.ui-play .content.drawer-open > .stage-pane,
+body.ui-play .content.drawer-open > .play-stage-empty,
+body.ui-play .content.drawer-open ~ .roll-row { margin-left: var(--drawer-w, 0px); }
+.drawer-grip { display: none; }
+body.ui-play .content.drawer-open ~ .drawer-grip {
+    display: block; grid-column: 2; grid-row: 1 / -1; justify-self: start; position: relative; z-index: 7;
+    width: 8px; margin-left: calc(var(--drawer-w, 0px) - 4px); cursor: ew-resize; touch-action: none;
+}
+.drawer-grip:hover, .drawer-grip.dragging { background: rgba(var(--accent-rgb), .35); }
+
+/* ── Right column fold: a thin strip with the unfold button. With the cameras in the
+   column (map in the centre) only the thread folds — the cameras never move. ── */
+.play-fold { display: none; }
+body.ui-play .play-fold {
+    display: flex; align-items: center; justify-content: center; padding: 0;
+    grid-column: 3; grid-row: 1 / -1; align-self: start; justify-self: start;
+    position: relative; z-index: 8; width: 22px; height: 22px; margin: 6px 0 0 -11px;
+    border-radius: 50%; border: 1px solid var(--line2); background: var(--raise);
+    color: var(--dim); font-size: 13px; line-height: 1; cursor: pointer;
+}
+body.ui-play .play-fold:hover { color: var(--gold); border-color: var(--gold); }
+body.ui-play .content.has-side ~ .play-fold { grid-row: 2; }
+body.ui-play .main.side-folded { grid-template-columns: 60px minmax(0, 1fr) 30px; }
+body.ui-play .main.side-folded:has(> .content.has-side) { grid-template-columns: 60px minmax(0, 1fr) 300px; }
+body.ui-play .main.side-folded > .play-side { display: none; }
+body.ui-play .main.side-folded:not(:has(> .content.has-side)) > .play-fold { margin-left: 4px; }
+body.ui-play .play-fold.unread::after {
+    content: ''; position: absolute; top: -2px; right: -2px; width: 7px; height: 7px;
+    border-radius: 50%; background: var(--gold);
+}
+/* Portrait mode (drawer over the map) has its own « Fil » button. */
+body.ui-play .content.drawer-open:has(> #tab-cameras.side-pane) ~ .play-fold { display: none; }
+
 .play-stage-empty {
     display: flex;
     flex-direction: column;

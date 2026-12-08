@@ -599,6 +599,18 @@ const ENT = {
             fog:       { col: 'fog',        to: _orNull, def: null },
         },
     },
+    // Shared inventories (Coffres, specs/campaign_stashes.sql): the GM's rows, players
+    // change them through the GM (stash-op on aria-damage).
+    stash: {
+        table: 'campaign_stashes', parent: 'campaign_id',
+        fields: {
+            id: 'id',
+            name:    { col: 'name',    to: v => v || 'Coffre', def: 'Coffre' },
+            visible: { col: 'visible', to: v => !!v, def: true },
+            items:   { col: 'items',   to: v => v || [], def: _arr },
+            money:   { col: 'money',   to: v => v || {}, def: _obj },
+        },
+    },
     music: {
         table: 'campaign_music', parent: 'campaign_id',
         fields: {
