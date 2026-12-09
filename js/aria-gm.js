@@ -419,6 +419,9 @@ async function _syncAllGMData() {
 // potions survive locally and get re-upserted by the next sync (resurrection bug).
 // Returns true when the load completed (even with no data), false on error —
 // callers must not push local data back up after a failed load.
+// True once loadFromSupabase() has read every list: only then is gmFiles the truth a
+// player's documents can be trimmed against (sendFileGrantsToPlayer).
+let gmLoadedFromDb = false;
 async function loadFromSupabase() {
     if (!_supabaseReady()) return false;
     await runMigration(saveKey, 'gm');
@@ -472,6 +475,7 @@ async function loadFromSupabase() {
             store('maps', maps.map(m => fromRow(ENT.map, m)));
             if (stashes) store('stashes', stashes.map(x => fromRow(ENT.stash, x)));
         }));
+        gmLoadedFromDb = true;
         return true;
     } catch(e) { console.warn('[ARIA] GM load failed:', e); return false; }
 }
@@ -3474,18 +3478,24 @@ function grantFileToPlayer(fileId, charId) {
     openPlayerDetails(charId);
 }
 
-// Send all applicable file-grant messages to a newly connected player.
+// Send all applicable file-grant messages to a newly connected player, then the full
+// list of what it may see (`file-list`): a revoke or a delete it missed while offline
+// went nowhere, so its panel drops whatever is not in the list. Sent only after a
+// successful load — a list read from a stale local copy would trim real grants.
 function sendFileGrantsToPlayer(playerData) {
     if (!ablyDamage) return;
     const grants = [];
+    const ids = [];
     for (const f of gmFiles) {
         const shouldGrant = f.grantedTo === 'all' || (Array.isArray(f.grantedTo) && f.grantedTo.includes(playerData.charId));
         if (shouldGrant) {
             grants.push(f.name);
+            ids.push(f.id);
             ablyDamage.publish('file-grant', { charId: playerData.charId, file: { id: f.id, name: f.name, type: f.type, url: f.url } });
         }
     }
     if (grants.length) console.log('[GM] sendFileGrantsToPlayer:', playerData.name, '| files:', grants.join(', '));
+    if (gmLoadedFromDb) ablyDamage.publish('file-list', { charId: playerData.charId, ids });
 }
 
 // Render all GM files as cards with access status, open, grant-all, and delete buttons.

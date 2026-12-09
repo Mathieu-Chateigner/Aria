@@ -2452,6 +2452,13 @@ function initAbly() {
             // Everything on this channel but Soigner is the GM's to send. The clientId
             // is bound by the token, so a player cannot pass for the GM here — and
             // whatever a player sends is treated as a Soigner, whatever it claims.
+            // Someone changed a Coffre (stash_op): reload what we may see. From the GM or
+            // a player of this table — not our own echo, not an overlay token (no
+            // clientId). Carries nothing: the reload is the only effect.
+            if (msg.name === 'stash-changed') {
+                if (msg.clientId && msg.clientId !== myId && (ablyFromGM(msg) || knownPlayers[msg.clientId])) loadTableStashes();
+                return;
+            }
             if (!ablyFromGM(msg)) {
                 // A Soigner comes from a player at this table: a clientId in the presence
                 // set. The OBS overlay's token may publish here too (it asks for the
@@ -2478,12 +2485,6 @@ function initAbly() {
                         sendPresence();
                     }
                 }
-                return;
-            }
-            // Someone changed a Coffre (stash_op): reload what we may see. Not our own
-            // echo, and not an overlay token's (no clientId).
-            if (msg.name === 'stash-changed') {
-                if (msg.clientId && msg.clientId !== myId) loadTableStashes();
                 return;
             }
             if (msg.name === 'tab-config') {
@@ -2548,6 +2549,21 @@ function initAbly() {
                 playerFiles = playerFiles.filter(f => f.id !== d.fileId);
                 localStorage.setItem(charKey('files'), JSON.stringify(playerFiles));
                 deleteCharacterFile(d.fileId, currentCharId);
+                applyTabVisibility();
+                renderPlayerFiles();
+                return;
+            }
+            // What the GM says we may see, sent on connect: drop the documents not in it
+            // (revoked or deleted while this panel was closed). The GM's only.
+            if (msg.name === 'file-list') {
+                if (d.charId !== myId || !Array.isArray(d.ids)) return;
+                const keep = new Set(d.ids.filter(_isIdToken));
+                const stale = playerFiles.filter(f => !keep.has(f.id));
+                if (!stale.length) return;
+                console.log('[PLAYER] file-list: dropping', stale.map(f => f.name).join(', '));
+                playerFiles = playerFiles.filter(f => keep.has(f.id));
+                localStorage.setItem(charKey('files'), JSON.stringify(playerFiles));
+                stale.forEach(f => deleteCharacterFile(f.id, currentCharId));
                 applyTabVisibility();
                 renderPlayerFiles();
                 return;
