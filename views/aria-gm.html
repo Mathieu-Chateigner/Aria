@@ -251,8 +251,11 @@
                     <span id="map-queue"></span>
                 </div>
                 <div class="map-grid-bar" id="map-grid-bar" style="display:none"></div>
+                <div class="map-gen-panel" id="map-gen-panel" style="display:none"></div>
                 <input type="file" id="map-image-input" accept="image/*" style="display:none"
                        onchange="handleMapImageUpload(this)">
+                <input type="file" id="map-plan-input" accept=".dd2vtt,.df2vtt,.uvtt,.json" style="display:none"
+                       onchange="handleMapFileImport(this)">
                 <span class="map-upload-status" id="map-upload-status"></span>
                 <span class="map-size-warn" id="map-size-warn"></span>
                 <div class="map-stage" id="map-stage"></div>
@@ -654,6 +657,7 @@
         <input class="config-input" id="cfg-youtube-key" type="password" autocomplete="off" placeholder="AIzaSy…" />
         <button class="config-save-btn" onclick="saveConfig()">Reconnecter</button>
         <button class="config-save-btn" style="margin-top:8px;background:rgba(169,139,221,.10);" onclick="copyOverlayUrl()">Copier URL Overlay (OBS)</button>
+        <button class="config-save-btn" id="cfg-map-fx" style="margin-top:8px;background:none;border:1px solid var(--line2);" onclick="mapAnimCycle(this)">Animations des cartes</button>
         <button class="config-save-btn" id="cfg-ui-toggle" style="margin-top:8px;background:none;border:1px solid var(--line2);" onclick="toggleUiOld()">Interface</button>
     </div>
 
@@ -689,7 +693,9 @@
     <script src="../js/vendor/ably.min-2.29.0.js"></script>
     <script src="../js/aria-supabase.js"></script>
     <script src="../js/aria-roll.js"></script>
+    <script src="../js/aria-mapfx.js"></script>
     <script src="../js/aria-shared.js"></script>
+    <script src="../js/aria-mapgen.js"></script>
     <script src="../js/aria-gm.js"></script>
 </body>
 </html>

@@ -1,0 +1,33 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' blob:; worker-src 'self'">
+    <title>ARIA — Encre v2, essai</title>
+    <link rel="stylesheet" href="../css/aria-tokens.css">
+    <link rel="stylesheet" href="../css/aria-panel.css">
+    <link rel="stylesheet" href="../css/aria-player.css">
+    <link rel="stylesheet" href="../css/aria-look.css">
+</head>
+<body class="look">
+    <!-- Essai du dessin des cartes de l'Atelier v2 : aucune session, aucune donnée réelle.
+         ?scene=taverne|grotte|crypte ?lavis=leger|fort ?lumiere=carte|jour|nuit ?px=102 ?mesures -->
+    <header class="look-bar">
+        <span class="look-set" id="look-scene"></span>
+        <span class="look-set" id="look-wash"></span>
+        <span class="look-set" id="look-light"></span>
+        <button id="look-anim"></button>
+        <button id="look-measure">Mesurer</button>
+        <span id="look-status"></span>
+    </header>
+    <div id="look-stage"></div>
+    <pre id="look-out"></pre>
+    <script src="../js/aria-supabase.js"></script>
+    <script src="../js/aria-mapfx.js"></script>
+    <script src="../js/aria-shared.js"></script>
+    <script src="../js/aria-ink.js"></script>
+    <script src="../js/aria-look.js"></script>
+</body>
+</html>

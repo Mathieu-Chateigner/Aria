@@ -1,0 +1,28 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="utf-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1">
+    <meta name="robots" content="noindex, nofollow">
+    <meta http-equiv="Content-Security-Policy" content="default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' blob: data:; font-src 'self' data:; connect-src 'self' blob:; worker-src 'self'">
+    <title>ARIA — Banc d'essai des cartes</title>
+    <link rel="stylesheet" href="../css/aria-tokens.css">
+    <link rel="stylesheet" href="../css/aria-panel.css">
+    <link rel="stylesheet" href="../css/aria-player.css">
+    <link rel="stylesheet" href="../css/aria-bench.css">
+</head>
+<body class="bench">
+    <!-- Banc d'essai du moteur de carte des joueurs : aucune session, aucune donnée réelle.
+         aria-bench.html?auto lance tout ; ?murs=3000 un seul cas. -->
+    <header class="bench-bar">
+        <button id="bench-run">Lancer</button>
+        <span id="bench-status"></span>
+    </header>
+    <div id="bench-stage"></div>
+    <pre id="bench-out"></pre>
+    <script src="../js/aria-supabase.js"></script>
+    <script src="../js/aria-mapfx.js"></script>
+    <script src="../js/aria-shared.js"></script>
+    <script src="../js/aria-bench.js"></script>
+</body>
+</html>

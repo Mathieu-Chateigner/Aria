@@ -1055,9 +1055,9 @@ body.shake {
    inset:0 of the frame, not of .ow-map — land on the same pixel of the image regardless
    of the widget box's aspect ratio. Positioning them against .ow-map directly (the old
    markup) agreed with the image only when the widget happened to share its ratio. */
-.ow-map { position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
+.ow-map { container-type: size; position: relative; width: 100%; height: 100%; display: flex; align-items: center; justify-content: center; }
 .ow-map-frame { position: relative; display: inline-block; max-width: 100%; max-height: 100%; }
-.ow-map-img { max-width: 100%; max-height: 100%; width: auto; height: auto; display: block;
+.ow-map-img { max-width: 100cqw; max-height: 100cqh; width: auto; height: auto; display: block;
               filter: saturate(.7) brightness(.85) contrast(1.05); }
 /* Tokens of a tactical map — as in the panels (no zoom here, so the name scales with the widget). */
 .ow-map-tok { position: absolute; box-sizing: border-box; border-radius: 50%; display: flex; align-items: center; justify-content: center;
@@ -1086,8 +1086,7 @@ body.shake {
 .ow-zone-known { fill: rgba(var(--map-player-rgb), .06); stroke: rgba(var(--map-player-rgb), .55); stroke-width: 1.25; }
 .ow-zone-fog   { fill: var(--ink); stroke: none; filter: url(#ow-map-soft); }
 /* Manual fog of a tactical map, as the table sees it. */
-.ow-map-fog { position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible; }
-.ow-fog-ink { fill: var(--ink); }
+.ow-map-fog, .ow-map-light, .ow-map-anim { position: absolute; inset: 0; width: 100%; height: 100%; color: var(--ink); }
 /* Rulers and pings from the table, as in the panels: ember for a player, violet for the GM. */
 .ow-map-fx { position: absolute; inset: 0; pointer-events: none; }
 .ow-ruler { position: absolute; inset: 0; --fx: var(--ember); transition: opacity .4s; }

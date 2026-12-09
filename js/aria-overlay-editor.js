@@ -28,6 +28,7 @@ const CAMPAIGN = getCampaignCode();
 function campaignChannel(base) { return CAMPAIGN ? `${base}-${CAMPAIGN}` : base; }
 
 let widgets       = [];
+let layoutLoaded  = false;   // set by init(): the image sweep runs only against a layout really read
 // Scenes: config.widgets is the default scene (id ''), so OBS URLs without &scene=
 // keep working; extra scenes live in config.scenes = [{ id, name, widgets }]. The
 // OBS URL carries the id, so renaming a scene doesn't break a browser source.
@@ -98,7 +99,9 @@ async function init() {
         return;
     }
 
-    const rows = await sbSelect('overlay_configs', 'id=eq.' + encodeURIComponent(OVERLAY_ID));
+    const got = await sbSelectOrNull('overlay_configs', 'id=eq.' + encodeURIComponent(OVERLAY_ID));
+    layoutLoaded = got !== null;   // a failed read must not pass for "no picture in use"
+    const rows = got || [];
     if (rows.length && rows[0].config?.widgets) {
         widgets = rows[0].config.widgets;
         // Layouts saved before the height was locked can hold any height for an
@@ -778,8 +781,7 @@ function bindPropsPanel() {
         if (!file || !widget || widget.type !== 'image') return;
         if (!/^image\//.test(file.type)) { alert('Choisissez une image.'); return; }
         const ext = (file.name.split('.').pop() || 'png').toLowerCase().replace(/[^a-z0-9]/g, '') || 'png';
-        const name = `overlay-${crypto.randomUUID()}.${ext}`;
-        const path = OWNER_TYPE === 'gm' ? `${OWNER_ID}/${name}` : `art/${OWNER_ID}-${name}`;
+        const path = IMAGE_DIR + IMAGE_PREFIX + `${crypto.randomUUID()}.${ext}`;
         const hint = document.getElementById('prop-image-hint');
         hint.textContent = 'Envoi…';
         const url = await sbUploadPublic('campaign-files', path, file);
@@ -801,6 +803,47 @@ document.addEventListener('keydown', e => {
     selectedId = null; renderCanvas(); syncPropsPanel(); scheduleAutoSave();
 });
 
+// ── IMAGES ────────────────────────────────────
+// The « Image / fond » pictures are this owner's own files, all named …overlay-…
+// (IMAGE_DIR + IMAGE_PREFIX). Once the layout is saved, a picture no scene uses any more
+// (replaced, its widget or its scene deleted) is removed from storage — unless this
+// visit's undo history can still bring it back. The bucket is listed (an uploader sees
+// its own files), so what an earlier visit left behind goes too.
+// shortcut: the layout open in a second editor tab is not looked at; its undo history
+// can point at a picture removed here.
+const IMAGE_DIR    = OWNER_TYPE === 'gm' ? `${OWNER_ID}/` : 'art/';
+const IMAGE_PREFIX = OWNER_TYPE === 'gm' ? 'overlay-' : `${OWNER_ID}-overlay-`;
+let _imagesSwept = null;   // the pictures in use at the last sweep
+async function sweepOverlayImages() {
+    if (!OWNER_ID || !layoutLoaded || !sbSignedIn()) return;
+    currentScene().widgets = widgets;
+    const base = `${SUPABASE_URL}/storage/v1/object/public/campaign-files/`;
+    const text = JSON.stringify(scenes) + undoStack.join('');
+    const used = new Set();
+    for (const m of text.matchAll(/https:\/\/[^"\\\s]+/g)) if (m[0].startsWith(base)) used.add(m[0].slice(base.length));
+    const key = [...used].sort().join('|');
+    if (key === _imagesSwept) return;
+    try {
+        await _sbFreshSession();
+        const res = await fetch(`${SUPABASE_URL}/storage/v1/object/list/campaign-files`, {
+            method: 'POST', headers: { ...sbAuthHeaders(), 'Content-Type': 'application/json' },
+            body: JSON.stringify({ prefix: IMAGE_DIR, search: IMAGE_PREFIX, limit: 1000 }),
+        });
+        if (!res.ok) return;
+        const gone = (await res.json())
+            .map(o => IMAGE_DIR + o.name)
+            .filter(p => p.startsWith(IMAGE_DIR + IMAGE_PREFIX) && !used.has(p));
+        if (gone.length) {
+            const del = await fetch(`${SUPABASE_URL}/storage/v1/object/campaign-files`, {
+                method: 'DELETE', headers: { ...sbAuthHeaders(), 'Content-Type': 'application/json' },
+                body: JSON.stringify({ prefixes: gone }),
+            });
+            if (!del.ok) return;
+        }
+        _imagesSwept = key;
+    } catch (e) { console.warn('[EDITOR] image sweep failed:', e); }
+}
+
 // Debounce auto-save: saves 1.5s after the last widget change.
 function scheduleAutoSave() {
     clearTimeout(autoSaveTimer);
@@ -815,7 +858,8 @@ async function saveConfig() {
         widgets: scenes[0].widgets,
         scenes: scenes.slice(1).map(({ id, name, widgets }) => ({ id, name, widgets })),
     };
-    await sbUpsert('overlay_configs', { id: OVERLAY_ID, owner_type: OWNER_TYPE, owner_id: OWNER_ID, config, updated_at: new Date().toISOString() }, 'id');
+    const saved = await sbUpsert('overlay_configs', { id: OVERLAY_ID, owner_type: OWNER_TYPE, owner_id: OWNER_ID, config, updated_at: new Date().toISOString() }, 'id');
+    if (saved) sweepOverlayImages();
     if (ablyChannel) ablyChannel.publish('layout-update', { overlayId: OVERLAY_ID, config });
     const btn = document.getElementById('btn-save');
     const orig = btn.textContent;

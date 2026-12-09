@@ -1144,6 +1144,12 @@
 .re-roll { font-family: 'Archivo', sans-serif; font-variant-numeric: tabular-nums; font-size: 26px; font-weight: 700; color: var(--text); line-height: 1; min-width: 48px; text-align: right; position: relative; }
 .roll-entry.success .re-roll      { color: var(--ok); }
 .roll-entry.fail .re-roll         { color: var(--bad); }
+/* A player's Soigner on « Autre »: apply the die to a monster (_careControl). */
+.re-care { grid-column: 1 / -1; display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--dim); }
+.re-care.done { font-style: italic; }
+.re-care-pick { flex: 1; min-width: 0; background: var(--bg); color: var(--text); border: 1px solid var(--line); border-radius: 3px; padding: 3px 6px; font-size: 12px; }
+.re-care-btn { background: none; border: 1px solid var(--violet); color: var(--violet); border-radius: 3px; padding: 3px 10px; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase; cursor: pointer; }
+.re-care-btn:hover { background: var(--violet); color: var(--bg); }
 .roll-entry.crit-success .re-roll { color: var(--ember); }
 .roll-entry.crit-fail .re-roll    { color: var(--bad); }
 .roll-entry.die .re-roll          { color: var(--dim); }
@@ -1790,6 +1796,11 @@
 .map-grid-num:focus { border-color: var(--map-secret); }
 .map-grid-check { cursor: pointer; }
 .map-grid-check input { accent-color: var(--map-secret); }
+/* Generator panel: controls on one line, the preview below at its own pixel size. */
+.map-gen-panel { display: flex; flex-direction: column; gap: 8px; padding: 8px 0; }
+.map-gen-controls { display: flex; flex-wrap: wrap; gap: 6px 12px; align-items: center; }
+.map-gen-preview { align-self: flex-start; max-width: 100%; max-height: 360px; object-fit: contain;
+                   border: 1px solid var(--line2); border-radius: 3px; }
 /* Static siblings of the toolbar: they collapse when idle (:empty), no JS. */
 .map-upload-status, .map-size-warn { font-family: ui-monospace, Menlo, monospace; font-size: 10.5px; letter-spacing: .06em; color: var(--dim); }
 .map-size-warn { color: var(--warn); }
@@ -1820,6 +1831,14 @@
                 font-family: 'Archivo', sans-serif; font-size: 11.5px; padding: 3px 8px; cursor: pointer; }
 .map-tok-pick.on { border-color: var(--gold); color: var(--gold-light); }
 /* Zone tracing: vertex handles over the map frame, GM-only. */
+/* Dynamic lighting, GM side: the walls that cut sight, and a handle on each door. */
+.map-light-wall { fill: none; stroke: var(--violet); stroke-width: 2; stroke-opacity: .55; stroke-linecap: round; }
+.map-extra > .map-doors { position: absolute; inset: 0; pointer-events: none; }
+.map-door { position: absolute; width: 14px; height: 14px; margin: -7px 0 0 -7px; padding: 0; box-sizing: border-box; cursor: pointer;
+            pointer-events: auto; border-radius: 3px; border: 1.5px solid var(--violet); background: var(--ink);
+            transform: scale(calc(1 / var(--map-k, 1))); }
+.map-door.open { background: transparent; border-style: dashed; }
+.map-door:hover, .map-door:focus-visible { background: var(--violet); outline: none; }
 .map-zone-edit { position: absolute; inset: 0; cursor: crosshair; }
 .zone-vertex { position: absolute; width: 10px; height: 10px; margin: -5px 0 0 -5px; border-radius: 50%; box-sizing: border-box;
                background: var(--map-secret2); border: 1.5px solid var(--ink); cursor: grab; touch-action: none;

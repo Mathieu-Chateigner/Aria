@@ -646,12 +646,17 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
               box-shadow: 0 20px 60px rgba(0,0,0,.6), 0 0 0 1px var(--line2); }
 .aria-map   { display: block; max-width: 100cqw; max-height: 100cqh; width: auto; height: auto; user-select: none;
               filter: saturate(.7) brightness(.85) contrast(1.05); }
-/* Vignette towards the ink, and grain. Both inert to the mouse. */
+/* The small preview takes the place the picture will have. */
+.aria-map.preview { width: min(100cqw, calc(100cqh * var(--ar))); max-width: none; max-height: none; }
+/* While the view moves the compositor scales the picture already drawn; it is drawn sharp
+   again once the hand stops. */
+.map-world.moving { will-change: transform; }
+/* Vignette towards the ink, and grain (_mapGrain(), plain pixels: a live feTurbulence and a
+   blend mode are redrawn at every zoom step). Both inert to the mouse. */
 .aria-frame::after  { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 1;
                       background: radial-gradient(ellipse at 50% 45%, transparent 55%, rgba(var(--map-ink-rgb), .7) 100%); }
 .aria-frame::before { content: ''; position: absolute; inset: 0; pointer-events: none; z-index: 1;
-                      opacity: .12; mix-blend-mode: overlay;
-                      background-image: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg'%3E%3Cfilter id='n'%3E%3CfeTurbulence type='fractalNoise' baseFrequency='.8' numOctaves='3'/%3E%3C/filter%3E%3Crect width='100%25' height='100%25' filter='url(%23n)'/%3E%3C/svg%3E"); }
+                      opacity: .07; background-image: var(--map-grain); }
 
 /* Cartouche (map name + mode) and zoom, above the map, outside the zoomed layer. */
 .map-cartouche { position: absolute; left: 16px; top: 12px; z-index: 4; pointer-events: none; max-width: calc(100% - 150px); }
@@ -753,10 +758,15 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
 
 /* Manual fog of a tactical map (vue de jeu step 6): opaque for the table, see-through for
    the GM with the revealed areas outlined in dashed violet. */
-.map-fog { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; overflow: visible; }
-.map-fog-ink { fill: var(--ink); }
-.map-fog.see .map-fog-ink { fill: rgba(var(--map-ink-rgb), .55); }
+.map-fog, .map-light { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; color: var(--ink); }
+/* Animated layer (aria-mapfx.js), under the darkness. */
+.map-anim { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 1; pointer-events: none; }
+.map-fog.see { opacity: .55; }
 .map-fog-edge { fill: none; stroke: var(--violet); stroke-width: 1.5; stroke-dasharray: 5 4; stroke-opacity: .8; }
+/* Dynamic lighting (phase 5): darkness outside what the table's characters see, over the
+   fog. The GM sees through it (walls and door handles: aria-gm.css). */
+.map-light.see { opacity: .45; }
+.map-edges { position: absolute; inset: 0; width: 100%; height: 100%; z-index: 2; pointer-events: none; overflow: visible; }
 .map-rect-draft { position: absolute; border: 1.5px dashed rgb(var(--accent-rgb)); background: rgba(var(--accent-rgb), .08); }
 .map-view.tool-rect .map-viewport, .map-view.tool-rect .map-tok { cursor: crosshair; }
 .map-side-btn.fog-mode.cover { color: var(--text); }
@@ -1062,4 +1072,16 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
 }
 .stash-add-btn:hover { color: var(--gold-light); }
 .stash-note { font-size: 12px; color: var(--dim); font-style: italic; margin-bottom: 10px; }
+/* Moving between one's inventory and a Coffre: « Déposer » / « Prendre » sit beside ✕. */
+.inv-row-acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
+.inv-has-move .inv-list-hdr, .inv-has-move #inv-editor-list .inv-row,
+.stash-card.has-take .inv-row { grid-template-columns: 1fr 120px 118px; }
+.stash-take, .stash-deposit {
+    font-family: 'Archivo', sans-serif; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
+    background: none; border: 1px solid var(--line); color: var(--gold); padding: 4px 8px; border-radius: 3px; cursor: pointer;
+    max-width: 84px;
+}
+.stash-deposit { background: var(--bg); }
+.stash-take:hover:not(:disabled), .stash-deposit:hover:not(:disabled) { border-color: var(--gold); color: var(--gold-light); }
+.stash-take:disabled, .stash-deposit:disabled { opacity: .35; cursor: default; }
 .stash-empty { font-size: 13px; color: var(--faint); font-style: italic; padding: 6px 4px; }

@@ -743,6 +743,7 @@ function initApp() {
     playerTabs = JSON.parse(localStorage.getItem(charKey('tabs')) || '{"cards":false,"alchemy":false}');
     playerFiles = JSON.parse(localStorage.getItem(charKey('files')) || '[]');
     try { tableStashes = JSON.parse(localStorage.getItem(charKey('stashes')) || '[]'); } catch { tableStashes = []; }
+    loadTableStashes();
     initCurrentHP();
     renderAll();
     deck.mount();
@@ -2130,11 +2131,13 @@ function applySoigner(success) {
     // Small delay so the float card resolves first, then roll the secondary die.
     setTimeout(() => {
         if (currentCharId !== charAtRoll) return;
-        // « Autre » target: the die is announced under its name, the GM applies it.
+        // « Autre » target: the die is announced under its name, and `care` lets the GM
+        // apply it to a monster from the roll feed.
         const to = target?.other ? ` → ${target.name}` : '';
+        const care = kind => target?.other ? { care: { kind, target: target.name } } : {};
         if (success) {
             const heal = rollDieValue(6);
-            publishRoll({ skillName: 'Soigner (soins)' + to, threshold: null, roll: heal, success: null, char: character.name, bonusMalus: 0, playerId });
+            publishRoll({ skillName: 'Soigner (soins)' + to, threshold: null, roll: heal, success: null, char: character.name, bonusMalus: 0, playerId, ...care('heal') });
             showOwnRoll({ skillName: 'Soigner (soins)' + to, threshold: null, roll: heal });
             if (target?.other) {
                 showToast('gm-heal-toast', `♥ Soins : +${heal} PV → ${target.name}`);
@@ -2155,7 +2158,7 @@ function applySoigner(success) {
             }
         } else {
             const dmg = rollDieValue(3);
-            publishRoll({ skillName: 'Soigner (blessure)' + to, threshold: null, roll: dmg, success: null, char: character.name, bonusMalus: 0, playerId });
+            publishRoll({ skillName: 'Soigner (blessure)' + to, threshold: null, roll: dmg, success: null, char: character.name, bonusMalus: 0, playerId, ...care('wound') });
             showOwnRoll({ skillName: 'Soigner (blessure)' + to, threshold: null, roll: dmg });
             if (target?.other) {
                 showToast('gm-dmg-toast', `Blessure : -${dmg} PV → ${target.name}`);
@@ -2477,10 +2480,10 @@ function initAbly() {
                 }
                 return;
             }
-            if (msg.name === 'stash-state') {
-                tableStashes = Array.isArray(d.stashes) ? d.stashes.filter(x => x && _isIdToken(x.id)).slice(0, 30) : [];
-                localStorage.setItem(charKey('stashes'), JSON.stringify(tableStashes));
-                renderTableStashes();
+            // Someone changed a Coffre (stash_op): reload what we may see. Not our own
+            // echo, and not an overlay token's (no clientId).
+            if (msg.name === 'stash-changed') {
+                if (msg.clientId && msg.clientId !== myId) loadTableStashes();
                 return;
             }
             if (msg.name === 'tab-config') {
@@ -2563,7 +2566,7 @@ function initAbly() {
             if (msg.name === 'damage') { console.log('[PLAYER] GM damage received: -', d.damage, 'PV | HP:', d.hpBefore, '→', d.hpAfter, '/', d.maxHP); handleGMDamage(d); }
             if (msg.name === 'heal')   { console.log('[PLAYER] GM heal received: +',  d.amount,  'PV | HP:', d.hpBefore, '→', d.hpAfter, '/', d.maxHP); handleGMHeal(d); }
         });
-        ablyDamage.publish('stash-request', {});   // the GM answers with the Coffres
+        loadTableStashes();   // caught up on (re)connect; then `stash-changed` keeps it current
         ablyRolls.subscribe('roll', msg => {
             const d = msg.data;
             // Rolls still carry the per-tab `playerId` — it is what suppresses the
@@ -2708,8 +2711,7 @@ function applyPresenceSet(members) {
     const gm = [...byId].find(([id, d]) => id.startsWith('gm-') && d.role === 'gm')?.[1];
     const gmWas = gmOnline;
     gmOnline = !!gm;
-    if (gmWas !== gmOnline) { renderMapTab(); renderTableStashes(); }   // both gated on the GM
-    if (gmOnline && !gmWas) ablyDamage?.publish('stash-request', {});
+    if (gmWas !== gmOnline) renderMapTab();   // the move button is gated on it
     if (gm) campVdo = { room: gm.vdoRoom || '', password: gm.vdoRoomPassword || '' };
     const room = campVdo.room;
     const pw = campVdo.password;
@@ -2971,22 +2973,101 @@ function renderInventoryEditor() {
     if (!list) return;
     list.innerHTML = '';
     // Name stays editable; quantity is adjusted only via the +/- buttons.
+    // With a Coffre shared, each row gets « Déposer »: one unit into the chosen chest.
+    const move = tableStashes.length > 0;
+    document.getElementById('tab-inventory')?.classList.toggle('inv-has-move', move);
     fill(list, (character.inventory || []).map((it, i) => el('div', { className: 'inv-row' },
         el('input', { className: 'inv-name-input', value: it.name || '', placeholder: "Nom de l'objet",
             oninput: e => { character.inventory[i].name = e.target.value; } }),
-        qtyCtrl(it.qty || 1, () => bumpInventoryQty(i, -1), () => bumpInventoryQty(i, 1)),
-        el('button', { className: 'del-btn', textContent: '✕', onclick: () => removeInventoryRow(i) }))));
+        qtyCtrl(it.qty ?? 1, () => bumpInventoryQty(i, -1), () => bumpInventoryQty(i, 1)),
+        el('div', { className: 'inv-row-acts' },
+            move && depositControl(it),
+            el('button', { className: 'del-btn', textContent: '✕', onclick: () => removeInventoryRow(i) })))));
     renderTableStashes();
 }
-// The campaign's shared Coffres, under the personal inventory. Edits go to the GM,
-// who applies them and republishes; with no GM connected they are read-only.
+// « Déposer »: a button with one Coffre, a list to pick from with several.
+function depositControl(it) {
+    const off = !(it.qty > 0) || !String(it.name || '').trim();
+    if (tableStashes.length === 1) {
+        const s = tableStashes[0];
+        return el('button', { className: 'stash-take', textContent: 'Déposer', disabled: off,
+            title: `Déposer 1 dans « ${s.name || 'Coffre'} »`, onclick: () => depositToStash(it, s.id) });
+    }
+    const pick = el('select', { className: 'stash-deposit', disabled: off, title: 'Déposer 1 dans un coffre',
+        onchange: e => { const id = e.target.value; e.target.value = ''; if (id) depositToStash(it, id); } },
+        el('option', { value: '', textContent: 'Déposer…' }),
+        tableStashes.map(s => el('option', { value: s.id, textContent: s.name || 'Coffre' })));
+    return pick;
+}
+
+// ── COFFRES ──────────────────────────────────
+// The campaign's shared Coffres, under the personal inventory (see the Coffres note
+// in aria-shared.js). Read through stash_list(), changed through stash_op(), GM
+// online or not; `stash-changed` tells the rest of the table.
+let _stashLoadTimer = null;
+function loadTableStashes() {
+    clearTimeout(_stashLoadTimer);
+    _stashLoadTimer = setTimeout(async () => {
+        const charId = currentCharId;
+        if (!charId || !_supabaseReady()) return;
+        const { ok, data } = await sbRpc('stash_list', { p_char: charId });
+        if (!ok || charId !== currentCharId) return;
+        const old = new Map(tableStashes.map(s => [s.id, s]));
+        tableStashes = (Array.isArray(data) ? data : []).filter(r => r && _isIdToken(r.id)).slice(0, 30).map(r => {
+            // a stash with an op of ours in flight keeps what we show until the answer
+            const s = stashBusy(r.id) && old.get(r.id) || { id: r.id };
+            s.name = String(r.name || 'Coffre').slice(0, 80);
+            s.visible = true;
+            if (!stashBusy(r.id)) stashTakeContents(s, r);
+            return s;
+        });
+        _storeTableStashes();
+        renderInventoryEditor();
+    }, 200);
+}
+function _storeTableStashes() { if (currentCharId) localStorage.setItem(charKey('stashes'), JSON.stringify(tableStashes)); }
+// Send one op; told to the table when the server took it, reloaded when refused.
+async function tableStashOp(op) {
+    const ok = await sendStashOp(() => tableStashes, op, character?.ariaType,
+        { charId: currentCharId, onChange: () => { _storeTableStashes(); renderTableStashes(); } });
+    if (ok) ablyDamage?.publish('stash-changed', {}); else loadTableStashes();
+    return ok;
+}
 function renderTableStashes() {
     const wrap = document.getElementById('inv-stashes-wrap');
     if (!wrap) return;
     wrap.style.display = tableStashes.length ? '' : 'none';
-    document.getElementById('inv-stashes-note').style.display = gmOnline ? 'none' : '';
-    renderStashList(document.getElementById('inv-stashes'), tableStashes, character?.ariaType,
-        op => ablyDamage?.publish('stash-op', op), { readOnly: !gmOnline });
+    renderStashList(document.getElementById('inv-stashes'), tableStashes, character?.ariaType, tableStashOp,
+        { readOnly: !_supabaseReady(), onTake: takeFromStash });
+}
+// Moving between one's own inventory and a Coffre: the inventory side changes first
+// (a second click cannot spend the same unit twice) and is put back when refused.
+async function depositToStash(it, stashId) {
+    const name = String(it.name || '').trim();
+    if (!name || !(it.qty > 0)) return;
+    it.qty--;
+    commitCharacter({ editors: true });
+    if (await tableStashOp({ stash: stashId, t: 'item-add', name, qty: 1 })) return;
+    _inventoryAdd(name, 1);
+    showToast('gm-dmg-toast', 'Dépôt impossible — coffre plus partagé ?');
+}
+async function takeFromStash(item) {
+    const s = tableStashes.find(x => (x.items || []).includes(item));
+    if (!s || !(item.qty > 0)) return;
+    const name = item.name;
+    if (!await tableStashOp({ stash: s.id, t: 'item-qty', item: item.id, d: -1 })) {
+        showToast('gm-dmg-toast', 'Déjà pris par quelqu’un d’autre');
+        return;
+    }
+    _inventoryAdd(name, 1);
+}
+// Add to the personal inventory, on the row of that name (any case) when there is one.
+function _inventoryAdd(name, qty) {
+    character.inventory ||= [];
+    const row = character.inventory.find(i => String(i.name || '').trim().toLowerCase() === name.toLowerCase());
+    if (row) row.qty = (row.qty || 0) + qty;
+    else character.inventory.push({ name, qty });
+    commitCharacter({ editors: true });
 }
 // Adjust an inventory item's quantity via the +/- buttons (min 0).
 function bumpInventoryQty(i, delta) {
@@ -3413,21 +3494,26 @@ function renderMapTab() {
     // The manual fog of a tactical map (phase 4): opaque here; visibleTokens() already
     // dropped what stands under it, our own token excepted.
     const darkness = mapFog({ kind: mapState.kind, fog: mapState.fogMask });
+    // Dynamic lighting (phase 5): what our own tokens see; all dark while the walls load.
+    const light = lightView(mapState, lightGeometry(mapLight(mapState), renderMapTab), currentCharId);
+    const explored = exploreMemory(mapState, light, currentCharId);
+    const seen = visibleTokens(mapState, currentCharId, light);
     mapView(stage, {
-        imageUrl: mapState.imageUrl, alt: mapState.name || '', vb: mapVB(mapState), grid, fog: darkness,
+        imageUrl: mapState.imageUrl, alt: mapState.name || '', vb: mapVB(mapState), grid, fog: darkness, light, explored,
         title: mapState.name || '',
         kicker: mapTokenMove?.denied ? 'Déplacement refusé par le MJ'
               : mapTokenMove ? 'Déplacement demandé au MJ…'
               : (fog.length || darkness ? 'Exploration · brouillard actif' : 'Exploration')
+              + (light ? (light.night ? ' · de nuit' : ' · éclairage dynamique') : '')
               + (grid ? ` · 1 case = ${String(grid.per).replace('.', ',')} ${grid.unit}` : ''),
         // Our own token can be dragged while the GM is there to receive it; the others are
         // only drawn. Names and HP come resolved in the state.
-        tokens: visibleTokens(mapState, currentCharId).map(t => ({
+        tokens: seen.map(t => ({
             id: t.id, x: t.x, y: t.y, size: t.size, name: String(t.name || '?'),
             ini: String(t.name || '?').trim().charAt(0).toUpperCase(), hp: t.hp, markers: markerGlyphs(t.markers),
             cls: [t.kind === 'monstre' && 'monster', t.hp === 0 && 'dead', t.own === currentCharId && 'me'].filter(Boolean).join(' '),
             draggable: t.own === currentCharId && gmOnline })),
-        center: (() => { const me = visibleTokens(mapState, currentCharId).find(t => t.own === currentCharId);
+        center: (() => { const me = seen.find(t => t.own === currentCharId);
                          return me ? { x: +me.x, y: +me.y } : null; })(),
         follow: { on: mapFollow, toggle: () => mapFollow ? (mapFollow = false, renderMapTab()) : followGM() },
         ruler: grid ? { on: mapRuler, toggle: toggleMapRuler } : null,

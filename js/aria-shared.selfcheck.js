@@ -102,8 +102,10 @@ assert.deepStrictEqual(fakeParent.kids, ['a', 'b', 'c']);
 // Loaded by all four pages, so both filters are written once. They decide what each
 // spectator sees; a divergence here is a leak on stream.
 const sbSrc = fs.readFileSync(__dirname + '/aria-supabase.js', 'utf8');
-const { visiblePois, fogZones, mapVB, mapGrid, gridSnap, gridCalib, gridDistance, visibleTokens, mapFog, fogVisible } =
-    new Function(sbSrc + '\nreturn { visiblePois, fogZones, mapVB, mapGrid, gridSnap, gridCalib, gridDistance, visibleTokens, mapFog, fogVisible };')();
+const { visiblePois, fogZones, mapVB, mapGrid, gridSnap, gridCalib, gridDistance, visibleTokens, mapFog, fogVisible,
+        mapLight, lightGeoCheck, lightBlockers, visionPolygon, lightView, lightSees, SUPABASE_URL,
+        exploreMemory, exploreSeen, mapPreviewUrl } =
+    new Function(sbSrc + '\nreturn { visiblePois, fogZones, mapVB, mapGrid, gridSnap, gridCalib, gridDistance, visibleTokens, mapFog, fogVisible, mapLight, lightGeoCheck, lightBlockers, visionPolygon, lightView, lightSees, SUPABASE_URL, exploreMemory, exploreSeen, mapPreviewUrl };')();
 
 // ── Tactical map geometry ─────────────────────────────────────────────────────
 // A world map works in percentages, a tactical one in image pixels.
@@ -197,6 +199,87 @@ for (const z of aliceFog) {
     assert.deepStrictEqual(Object.keys(z).sort(), ['id', 'zone']);
     assert.strictEqual(z.name, undefined);
     assert.strictEqual(z.publicDesc, undefined);
+}
+
+// ── Dynamic lighting (carte tactique, phase 5) ───────────────────────────────
+{
+    const url = SUPABASE_URL + '/storage/v1/object/public/campaign-files/c/maps/m.json';
+    // Settings off Ably: an unknown mode, a foreign or crafted address is no lighting.
+    assert.strictEqual(mapLight({ kind: 'tactique', light: { mode: 'x', url } }), null);
+    assert.strictEqual(mapLight({ kind: 'tactique', light: { mode: 'jour', url: 'https://evil.example/m.json' } }), null);
+    assert.strictEqual(mapLight({ kind: 'tactique', light: { mode: 'jour', url: url + '?a=1' } }), null);
+    assert.strictEqual(mapLight({ kind: 'monde', light: { mode: 'jour', url } }), null);
+    assert.deepStrictEqual(mapLight({ kind: 'tactique', light: { mode: 'nuit', url, v: 12, vision: 210, flip: [1, 'x', 2.5] } }),
+        { mode: 'nuit', url, v: '12', vision: 210, ex: 0, flip: [1] });
+    // A 100x100 room split by a wall at x = 50, with a door in it (y 40..60).
+    const geo = lightGeoCheck({ walls: [[[50, 0], [50, 40]], [[50, 60], [50, 100]], 'junk', [[1, 'a']]],
+                                doors: [{ a: [50, 40], b: [50, 60], closed: true }, { a: 'x' }],
+                                lights: [{ x: 80, y: 50, r: 15 }, { x: 1, y: 1, r: -2 }] });
+    assert.strictEqual(geo.segs.length, 2);
+    assert.strictEqual(geo.doors[1], null);                // kept at its index, ignored
+    assert.strictEqual(geo.lamps.length, 1);
+    assert.strictEqual(lightBlockers(geo, []).length, 3);  // the closed door blocks
+    assert.strictEqual(lightBlockers(geo, [0]).length, 2); // flipped open
+    // On a crowded map, the swept line of sight agrees with the plain test: hidden when a
+    // wall crosses the straight line.
+    {
+        let s = 5;
+        const rnd = () => (s = s * 16807 % 2147483647) / 2147483647;
+        const segs = Array.from({ length: 120 }, () => { const x = rnd() * 1000, y = rnd() * 1000; return [x, y, x + rnd() * 200 - 100, y + rnd() * 200 - 100]; });
+        const side = (ax, ay, bx, by, x, y) => (bx - ax) * (y - ay) - (by - ay) * (x - ax);
+        const cut = (g, x, y, u, v) => side(...g, x, y) * side(...g, u, v) < 0 && side(x, y, u, v, g[0], g[1]) * side(x, y, u, v, g[2], g[3]) < 0;
+        let wrong = 0, shown = 0;
+        for (let k = 0; k < 20; k++) {
+            const x = 50 + rnd() * 900, y = 50 + rnd() * 900;
+            const view = { night: false, lamps: [], viewers: [{ x, y, r: Infinity, poly: visionPolygon(x, y, segs, { x0: 0, y0: 0, x1: 1000, y1: 1000 }) }] };
+            for (let j = 0; j < 200; j++) {
+                const u = rnd() * 1000, v = rnd() * 1000, free = !segs.some(g => cut(g, x, y, u, v));
+                if (free) shown++;
+                if (lightSees(view, u, v) !== free) wrong++;
+            }
+        }
+        assert.ok(shown > 200 && wrong <= 4, 'line of sight: ' + wrong + ' of 4000 points differ, ' + shown + ' shown');
+    }
+    // The preview beside a large picture.
+    assert.strictEqual(mapPreviewUrl('https://x/campaign-files/c/ab_p.webp'), 'https://x/campaign-files/c/ab_p.mini.webp');
+    assert.strictEqual(mapPreviewUrl('https://x/campaign-files/c/ab.webp'), null);
+    assert.strictEqual(mapPreviewUrl(null), null);
+    // A wall between A and B hides B (spec, check 6).
+    const box = { x0: 0, y0: 0, x1: 100, y1: 100 };
+    const sees = (flip, x, y) => lightSees({ night: false, lamps: [],
+        viewers: [{ x: 20, y: 50, r: Infinity, poly: visionPolygon(20, 50, lightBlockers(geo, flip), box) }] }, x, y);
+    assert.strictEqual(sees([], 30, 10), true);
+    assert.strictEqual(sees([], 80, 50), false);
+    assert.strictEqual(sees([0], 80, 50), true);           // door open
+    assert.strictEqual(sees([0], 80, 5), false);           // still behind the wall
+    // Whole states: by day a player sees their side; by night only their light, or a lamp in sight.
+    const st = (mode, flip) => ({ kind: 'tactique', size: { w: 100, h: 100 }, light: { mode, url, v: 1, vision: 20, flip },
+        tokens: [{ id: 'a', x: 20, y: 50, own: 'pc1' }, { id: 'b', x: 85, y: 50 }, { id: 'c', x: 20, y: 90 }] });
+    const ids = (s, g) => visibleTokens(s, 'pc1', lightView(s, g, 'pc1')).map(t => t.id).join();
+    assert.strictEqual(ids(st('jour', []), geo), 'a,c');
+    assert.strictEqual(ids(st('jour', [0]), geo), 'a,b,c');
+    assert.strictEqual(ids(st('nuit', [0]), geo), 'a,b');   // b in the lamp's pool, c in the dark
+    assert.strictEqual(ids(st('nuit', []), geo), 'a');
+    assert.strictEqual(ids(st('jour', []), undefined), 'a'); // geometry still loading: dark
+    assert.strictEqual(ids(st('jour', []), null), 'a,b,c');  // unreadable file: no walls
+    // The whole table (charId null) sees through every player's token; with none, nothing.
+    assert.strictEqual(lightView({ ...st('jour', []), tokens: [{ id: 'b', x: 85, y: 50 }] }, geo, null).viewers.length, 0);
+    assert.strictEqual(visibleTokens(st('jour', []), null, lightView(st('jour', []), geo, null)).map(t => t.id).join(), 'a,c');
+
+    // Exploration: what was seen stays remembered after the token leaves, per epoch.
+    const walk = (x, ex) => ({ ...st('nuit', [0]), mapId: 'm1', grid: { cell: 10 }, light: { ...st('nuit', [0]).light, ex },
+                               tokens: [{ id: 'a', x, y: 50, own: 'pc1' }] });
+    const mem0 = exploreMemory(walk(20, 0), lightView(walk(20, 0), geo, 'pc1'), 'pc1');
+    assert.strictEqual(exploreSeen(mem0, 25, 50), true);
+    assert.strictEqual(exploreSeen(mem0, 95, 5), false);
+    const mem1 = exploreMemory(walk(95, 0), lightView(walk(95, 0), geo, 'pc1'), 'pc1');
+    assert.strictEqual(exploreSeen(mem1, 25, 50), true);       // still remembered
+    assert.strictEqual(exploreSeen(mem1, 95, 45), true);       // and the new place
+    const reread = exploreMemory(walk(95, 0), { night: true, viewers: [], lamps: [] }, 'pc1');
+    assert.strictEqual(exploreSeen(reread, 25, 50), true);     // read back, nothing new seen
+    const fresh = exploreMemory(walk(95, 1), { night: true, viewers: [], lamps: [] }, 'pc1');
+    assert.strictEqual(exploreSeen(fresh, 25, 50), false);     // « Oublier »: a new epoch
+    assert.strictEqual(exploreMemory(walk(95, 0), lightView(walk(95, 0), geo, 'pc2'), 'pc2').bits.some(b => b), false);
 }
 
 // ── VDO.ninja stream ids ──────────────────────────────────────────────────────
@@ -325,8 +408,16 @@ assert.strictEqual(dark.advertisedId(), '');
     assert.ok(applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: 1 }, 'ancient'));
     assert.ok(applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: 1 }, 'ancient'));
     assert.strictEqual(s[0].items[0].qty, 4);                      // two clicks add up
-    applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: -99 }, 'ancient');
-    assert.strictEqual(s[0].items[0].qty, 0);                      // floored at 0
+    assert.ok(!applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: -99 }, 'ancient'));
+    assert.strictEqual(s[0].items[0].qty, 4);                      // below 0: refused, not floored
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: -4 }, 'ancient'));
+    assert.ok(!applyStashOp(s, { stash: 's1', t: 'item-qty', item: 'i1', d: -1 }, 'ancient'));  // « Prendre » on the last one, twice
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'item-add', name: 'corde', qty: 3 }, 'ancient'));
+    assert.strictEqual(s[0].items.length, 1);                      // a deposit joins the row of that name
+    assert.strictEqual(s[0].items[0].qty, 3);
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'item-add', name: 'Pelle', qty: -5 }, 'ancient'));
+    assert.strictEqual(s[0].items[1].qty, 1);                      // qty at least 1
+    assert.ok(applyStashOp(s, { stash: 's1', t: 'item-del', item: s[0].items[1].id }, 'ancient'));
     assert.ok(!applyStashOp(s, { stash: 's2', t: 'item-add', name: 'x' }, 'ancient'));  // hidden
     assert.ok(applyStashOp(s, { stash: 's2', t: 'item-add', name: 'x' }, 'ancient', { gm: true }));
     assert.ok(!applyStashOp(s, { stash: 's1', t: 'money', key: 'francs', d: 5 }, 'ancient'));

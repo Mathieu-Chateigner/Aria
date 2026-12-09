@@ -429,6 +429,8 @@ async function sbUploadPublic(bucket, path, blob) {
 // A field is `jsKey: 'column'`, or `jsKey: { col, to, from, def }` when it needs a
 // coercion on write (`to`), on read (`from`), or a fallback for a null column
 // (`def`, called if it is a function so each object gets its own array/object).
+// `ro: true` reads a column but never writes it: a column another path owns (the
+// Coffres contents, changed only by stash_op) stays out of the panel's upsert.
 const _ENT_ID = /^[A-Za-z0-9_-]{1,64}$/;
 
 function _fieldSpec(spec) { return typeof spec === 'string' ? { col: spec } : spec; }
@@ -444,6 +446,7 @@ function toRow(entity, obj, parentId, extra = {}) {
     const row = {};
     for (const [key, raw] of Object.entries(entity.fields)) {
         const f = _fieldSpec(raw);
+        if (f.ro) continue;
         const v = f.to ? f.to(obj[key], obj) : obj[key];
         row[f.col] = v === undefined ? null : v;
     }
@@ -599,16 +602,17 @@ const ENT = {
             fog:       { col: 'fog',        to: _orNull, def: null },
         },
     },
-    // Shared inventories (Coffres, specs/campaign_stashes.sql): the GM's rows, players
-    // change them through the GM (stash-op on aria-damage).
+    // Shared inventories (Coffres, specs/campaign_stashes.sql): the GM owns the rows
+    // (name, shared or not); the contents change only through stash_op(), for the GM
+    // and the players alike, so the panel's upsert never writes them.
     stash: {
         table: 'campaign_stashes', parent: 'campaign_id',
         fields: {
             id: 'id',
             name:    { col: 'name',    to: v => v || 'Coffre', def: 'Coffre' },
             visible: { col: 'visible', to: v => !!v, def: true },
-            items:   { col: 'items',   to: v => v || [], def: _arr },
-            money:   { col: 'money',   to: v => v || {}, def: _obj },
+            items:   { col: 'items',   ro: true, def: _arr },
+            money:   { col: 'money',   ro: true, def: _obj },
         },
     },
     music: {
@@ -829,13 +833,514 @@ function markerGlyphs(ids) {
 // The tokens a spectator sees. The GM never publishes a hidden token, but `state` comes
 // off Ably and anyone with the key can publish one: the rule is applied again here, at
 // the one place all four pages draw from. Malformed input renders as nothing.
-function visibleTokens(state, charId) {
+function visibleTokens(state, charId, light = null) {
     const list = Array.isArray(state?.tokens) ? state.tokens : [];
     // Under the fog of a tactical map, a token is gone for the table — another player's
-    // character included — except our own, which we always see (phase 4).
+    // character included — except our own, which we always see (phase 4). With dynamic
+    // lighting (`light` = lightView()), so is a token no one of ours can see (phase 5).
     const fog = mapFog({ kind: state?.kind, fog: state?.fogMask });
     return list.filter(t => t && !t.hidden && Number.isFinite(+t.x) && Number.isFinite(+t.y)
-        && (!fog || (charId && t.own === charId) || fogVisible(fog, +t.x, +t.y)));
+        && ((charId && t.own === charId)
+            || ((!fog || fogVisible(fog, +t.x, +t.y)) && (!light || lightSees(light, +t.x, +t.y)))));
+}
+
+// ── Dynamic lighting (phase 5) ────────────────────────────────────────────────
+// The walls stay in Storage (spec decision 6): `state.light` carries only the settings and
+// the geometry file's address. Each receiver loads the file once per version, then works
+// out on its own what its characters see — one line of sight per token, cut by the walls
+// and the closed doors. By day, sight goes as far as the walls let it; by night, only as far
+// as a token's own light (`vision`, pixels) or into the pool of a lamp it can see.
+// Like the fog, a comfort and not a boundary (decision 8): the file is public.
+const LIGHT_MAX_SEGS = 8000, LIGHT_MAX_DOORS = 2000, LIGHT_MAX_LAMPS = 64, LIGHT_MAX_VIEWERS = 24;
+
+// `state.light`, checked: { mode: 'jour' | 'nuit', vision, url, v, ex, flip: [door index] } or
+// null (no lighting). `flip` lists the doors the GM has turned from their default; `ex` is
+// the exploration epoch, raised by the GM's « Oublier » to start every memory afresh.
+function mapLight(st) {
+    const l = st?.light;
+    if (st?.kind !== 'tactique' || !l || typeof l !== 'object' || (l.mode !== 'jour' && l.mode !== 'nuit')) return null;
+    const url = String(l.url ?? '');
+    if (!url.startsWith(SUPABASE_URL + '/storage/v1/object/public/') || /[\s"'<>?#]/.test(url)) return null;
+    return { mode: l.mode, url, v: String(l.v ?? '').replace(/[^0-9a-z]/gi, '').slice(0, 20),
+             vision: Math.min(1e5, Math.max(0, +l.vision || 0)), ex: Math.min(1e6, Math.max(0, Math.floor(+l.ex) || 0)),
+             flip: (Array.isArray(l.flip) ? l.flip : []).filter(Number.isInteger).slice(0, LIGHT_MAX_DOORS) };
+}
+
+// The small preview uploaded beside a large map picture (uploadMapImage() in aria-gm.js),
+// from the picture's address or storage path; null when it has none.
+function mapPreviewUrl(url) {
+    return /_p\.[a-z0-9]+$/.test(url || '') ? url.replace(/\.[a-z0-9]+$/, '.mini.webp') : null;
+}
+
+// A geometry file (aria-mapgen.js shape) reduced to what blocks sight, bounded: walls as
+// segments [ax, ay, bx, by] (see-through ones left out), doors kept at their index (null
+// for a bad one, so the GM's door numbers still match), lamps { x, y, r }.
+function lightGeoCheck(raw) {
+    const pt = p => Array.isArray(p) && Number.isFinite(+p[0]) && Number.isFinite(+p[1]);
+    const segs = [];
+    for (const l of Array.isArray(raw?.walls) ? raw.walls : []) {
+        if (!Array.isArray(l)) continue;
+        for (let i = 1; i < l.length && segs.length < LIGHT_MAX_SEGS; i++)
+            if (pt(l[i - 1]) && pt(l[i])) segs.push([+l[i - 1][0], +l[i - 1][1], +l[i][0], +l[i][1]]);
+    }
+    const doors = (Array.isArray(raw?.doors) ? raw.doors : []).slice(0, LIGHT_MAX_DOORS).map(d =>
+        d && pt(d.a) && pt(d.b) ? { seg: [+d.a[0], +d.a[1], +d.b[0], +d.b[1]], closed: d.closed !== false } : null);
+    const lamps = (Array.isArray(raw?.lights) ? raw.lights : []).filter(l => l && Number.isFinite(+l.x)
+        && Number.isFinite(+l.y) && +l.r > 0).slice(0, LIGHT_MAX_LAMPS).map(l => ({ x: +l.x, y: +l.y, r: Math.min(1e5, +l.r),
+            color: /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : '#ffd9a0' }));
+    return { segs, doors, lamps };
+}
+
+// The geometry of a lit map, loaded once per address and version. Returns it when it is
+// here, null when the file could not be read (the map is then lit with no walls), and
+// undefined while it loads — the caller draws all dark meanwhile and onReady() redraws.
+const _lightGeo = new Map();
+function lightGeometry(l, onReady) {
+    if (!l) return null;
+    const key = l.url + '?v=' + l.v;
+    if (_lightGeo.has(key)) { const g = _lightGeo.get(key); return g === 'loading' ? undefined : g; }
+    _lightGeo.set(key, 'loading');
+    fetch(key).then(r => r.ok ? r.json() : null).catch(() => null)
+        .then(raw => { _lightGeo.set(key, raw ? lightGeoCheck(raw) : null); onReady?.(); });
+    return undefined;
+}
+
+// What blocks sight now: the walls and every door whose state is closed (its default,
+// unless the GM flipped it). The same array comes back while nothing changed (never mutate
+// it): the line-of-sight caches below hang on it.
+const _lightBlock = new WeakMap();   // geo → { key, out }
+function lightBlockers(geo, flip) {
+    const key = flip.join(), hit = _lightBlock.get(geo);
+    if (hit?.key === key) return hit.out;
+    const out = geo.segs.slice(), f = new Set(flip);
+    geo.doors.forEach((d, i) => { if (d && d.closed !== f.has(i)) out.push(d.seg); });
+    _lightBlock.set(geo, { key, out });
+    return out;
+}
+
+// The walls cut where two of them cross, as a flat [ax, ay, bx, by, …]: the sweep below
+// needs walls that only ever touch. Sorted on x, each wall is tried against those whose x
+// range meets its own.
+function _visionPrep(segs) {
+    const n = segs.length, cuts = new Array(n), order = new Uint32Array(n), x0 = new Float64Array(n), x1 = new Float64Array(n);
+    for (let i = 0; i < n; i++) {
+        order[i] = i;
+        x0[i] = Math.min(segs[i][0], segs[i][2]);
+        x1[i] = Math.max(segs[i][0], segs[i][2]);
+    }
+    order.sort((p, q) => x0[p] - x0[q]);
+    for (let p = 0; p < n; p++) {
+        const i = order[p], [ax, ay, bx, by] = segs[i], y0 = Math.min(ay, by), y1 = Math.max(ay, by), ex = bx - ax, ey = by - ay;
+        for (let q = p + 1; q < n && x0[order[q]] <= x1[i]; q++) {
+            const j = order[q], [cx, cy, dx, dy] = segs[j];
+            if (Math.max(cy, dy) < y0 || Math.min(cy, dy) > y1) continue;
+            const fx = dx - cx, fy = dy - cy, den = ex * fy - ey * fx;
+            if (Math.abs(den) < 1e-9) continue;
+            const t = ((cx - ax) * fy - (cy - ay) * fx) / den, u = ((cx - ax) * ey - (cy - ay) * ex) / den;
+            if (t < -1e-9 || t > 1 + 1e-9 || u < -1e-9 || u > 1 + 1e-9) continue;
+            if (t > 1e-6 && t < 1 - 1e-6) (cuts[i] ||= []).push(t);
+            if (u > 1e-6 && u < 1 - 1e-6) (cuts[j] ||= []).push(u);
+        }
+    }
+    const out = [];
+    // The sweep numbers walls on 16 bits. shortcut: past that (a file made to be absurd)
+    // the rest stays uncut, which only blurs sight right at those crossings.
+    let room = 60000 - n;
+    for (let i = 0; i < n; i++) {
+        const [ax, ay, bx, by] = segs[i];
+        let px = ax, py = ay;
+        if (cuts[i] && cuts[i].length <= room) {
+            room -= cuts[i].length;
+            for (const t of cuts[i].sort((a, b) => a - b)) {
+                const x = ax + (bx - ax) * t, y = ay + (by - ay) * t;
+                out.push(px, py, x, y);
+                px = x; py = y;
+            }
+        }
+        out.push(px, py, bx, by);
+    }
+    return Float64Array.from(out);
+}
+
+// Cut walls and last polygons of each walls array: an update where one token moved only
+// computes that token's.
+const _visionCache = new WeakMap();   // segs → { prep, polys }
+const VISION_CACHE = 256;
+
+// The polygon seen from (ox, oy) inside a box, walls `segs` blocking. Cached: never mutate
+// the result.
+function visionPolygon(ox, oy, segs, box) {
+    let c = _visionCache.get(segs);
+    if (!c) _visionCache.set(segs, c = { prep: _visionPrep(segs), polys: new Map() });
+    const key = ox + ',' + oy + ',' + box.x0 + ',' + box.y0 + ',' + box.x1 + ',' + box.y1;
+    let poly = c.polys.get(key);
+    if (poly) c.polys.delete(key);
+    else poly = _visionSweep(ox, oy, c.prep, box);
+    c.polys.set(key, poly);
+    if (c.polys.size > VISION_CACHE) c.polys.delete(c.polys.keys().next().value);
+    return poly;
+}
+
+// An angular sweep: every wall end is an event, sorted by direction; between two events the
+// nearest wall does not change (walls only touch), so a point is emitted only where it does.
+// Directions are quantised (2^32 a turn) and packed with the wall's number in one float:
+// the native sort does the rest.
+const _VIS_TURN = 4294967296, _VIS_IDS = 131072, _VIS_TIE = 64;
+let _visSeg = new Float64Array(0), _visKey, _visAct, _visPos;
+function _visionSweep(ox, oy, prep, { x0, y0, x1, y1 }) {
+    const max = prep.length / 4 + 4;
+    if (_visSeg.length < max * 4) {
+        _visSeg = new Float64Array(max * 4);
+        _visKey = new Float64Array(max * 2);
+        _visAct = new Uint32Array(max);
+        _visPos = new Int32Array(max);
+    }
+    const S = _visSeg, K = _visKey, act = _visAct, pos = _visPos;
+    let n = 0, k = 0, na = 0;
+    const turn = (x, y) => Math.floor((Math.atan2(y, x) + Math.PI) / (2 * Math.PI) * _VIS_TURN) % _VIS_TURN;
+    const add = (ax, ay, bx, by) => {
+        const cross = (ax - ox) * (by - oy) - (ay - oy) * (bx - ox);
+        if (Math.abs(cross) < 1e-9) return;                              // seen edge-on
+        if (cross < 0) { let t = ax; ax = bx; bx = t; t = ay; ay = by; by = t; }
+        const qa = turn(ax - ox, ay - oy), qb = turn(bx - ox, by - oy);
+        if (qa === qb) return;
+        S[n * 4] = ax; S[n * 4 + 1] = ay; S[n * 4 + 2] = bx; S[n * 4 + 3] = by;
+        K[k++] = qa * _VIS_IDS + n * 2;
+        K[k++] = qb * _VIS_IDS + n * 2 + 1;
+        pos[n] = -1;
+        if (qa > qb) { pos[n] = na; act[na++] = n; }                     // across the start direction
+        n++;
+    };
+    for (let i = 0; i < prep.length; i += 4) {
+        const ax = prep[i], ay = prep[i + 1], bx = prep[i + 2], by = prep[i + 3];
+        if ((ax < x0 && bx < x0) || (ax > x1 && bx > x1) || (ay < y0 && by < y0) || (ay > y1 && by > y1)) continue;
+        if (ax >= x0 && ax <= x1 && bx >= x0 && bx <= x1 && ay >= y0 && ay <= y1 && by >= y0 && by <= y1) { add(ax, ay, bx, by); continue; }
+        const dx = bx - ax, dy = by - ay;                                // clipped to the box
+        let t0 = 0, t1 = 1;
+        for (let e = 0; e < 4 && t0 <= t1; e++) {
+            const p = e === 0 ? -dx : e === 1 ? dx : e === 2 ? -dy : dy;
+            const q = e === 0 ? ax - x0 : e === 1 ? x1 - ax : e === 2 ? ay - y0 : y1 - ay;
+            if (p === 0) { if (q < 0) t0 = 2; } else if (p < 0) t0 = Math.max(t0, q / p); else t1 = Math.min(t1, q / p);
+        }
+        if (t0 < t1) add(ax + dx * t0, ay + dy * t0, ax + dx * t1, ay + dy * t1);
+    }
+    add(x0, y0, x1, y0); add(x1, y0, x1, y1); add(x1, y1, x0, y1); add(x0, y1, x0, y0);
+    const ev = K.subarray(0, k).sort();
+
+    let cx = 0, cy = 0;                                                  // current direction
+    const aim = q => { const a = q / _VIS_TURN * 2 * Math.PI - Math.PI; cx = Math.cos(a); cy = Math.sin(a); };
+    const dist = i => {
+        const ax = S[i * 4], ay = S[i * 4 + 1], ex = S[i * 4 + 2] - ax, ey = S[i * 4 + 3] - ay, den = cx * ey - cy * ex;
+        return Math.abs(den) < 1e-12 ? Infinity : ((ax - ox) * ey - (ay - oy) * ex) / den;
+    };
+    const nearest = () => {
+        let best = -1, bd = Infinity;
+        for (let p = 0; p < na; p++) { const d = dist(act[p]); if (d < bd) { bd = d; best = act[p]; } }
+        return best;
+    };
+    const poly = [];
+    const emit = i => {                                                  // wall i in the current direction
+        const ax = S[i * 4], ay = S[i * 4 + 1], ex = S[i * 4 + 2] - ax, ey = S[i * 4 + 3] - ay, den = cx * ey - cy * ex;
+        let u = Math.abs(den) < 1e-12 ? 0 : ((ax - ox) * cy - (ay - oy) * cx) / den;
+        u = u < 0 ? 0 : u > 1 ? 1 : u;
+        const x = Math.round((ax + ex * u) * 10) / 10, y = Math.round((ay + ey * u) * 10) / 10, l = poly[poly.length - 1];
+        if (!l || l[0] !== x || l[1] !== y) poly.push([x, y]);
+    };
+    let cur = -1;
+    const q0 = k ? Math.floor(ev[0] / _VIS_IDS) : 0;
+    if (q0 > _VIS_TIE) { aim(q0 / 2); cur = nearest(); }
+    const first = cur;
+    for (let e = 0; e < k;) {
+        // Ends in (nearly) one direction are one event: walls that touch must not be told
+        // apart inside the quantisation.
+        const q = Math.floor(ev[e] / _VIS_IDS), was = cur, from = e;
+        let lost = cur < 0;
+        for (; e < k && ev[e] < (q + _VIS_TIE) * _VIS_IDS; e++) {
+            const id = ev[e] % _VIS_IDS, i = id >> 1;
+            if (id & 1) {
+                const p = pos[i];
+                if (p >= 0) { const l = act[--na]; act[p] = l; pos[l] = p; pos[i] = -1; }
+                if (i === cur) lost = true;
+            } else if (pos[i] < 0) { pos[i] = na; act[na++] = i; }
+        }
+        const next = e < k ? Math.floor(ev[e] / _VIS_IDS) : _VIS_TURN;
+        aim((Math.floor(ev[e - 1] / _VIS_IDS) + next) / 2);
+        if (lost) cur = nearest();
+        else {
+            let bd = dist(cur);
+            for (let p = from; p < e; p++) {
+                const id = ev[p] % _VIS_IDS, i = id >> 1;
+                if (id & 1 || pos[i] < 0) continue;
+                const d = dist(i);
+                if (d < bd) { bd = d; cur = i; }
+            }
+        }
+        if (cur !== was) {
+            aim(q);
+            if (was >= 0) emit(was);
+            if (cur >= 0) emit(cur);
+        }
+    }
+    if (cur >= 0 && cur !== first) { aim(_VIS_TURN); emit(cur); }
+    return poly;
+}
+
+// What the given characters see on a lit map (charId null = the whole table: every
+// player's token, for the overlay and the GM's preview). null when the map is not lit.
+// geo as lightGeometry() returned it: undefined (loading) sees nothing yet, null no walls.
+// The same view comes back while nothing it depends on changed: the darkness, the memory
+// and the overlay redraw on a new one only.
+const _lightViews = new WeakMap(), _NO_GEO = { segs: [], doors: [], lamps: [] };   // geo → Map(key → view)
+function lightView(st, geo, charId) {
+    const l = mapLight(st);
+    if (!l) return null;
+    const vb = mapVB(st), night = l.mode === 'nuit';
+    const toks = (Array.isArray(st.tokens) ? st.tokens : []).filter(t => t && t.own && (!charId || t.own === charId)
+        && Number.isFinite(+t.x) && Number.isFinite(+t.y)).slice(0, LIGHT_MAX_VIEWERS);
+    const walls = geo || _NO_GEO;
+    let views = _lightViews.get(walls);
+    if (!views) _lightViews.set(walls, views = new Map());
+    const key = [geo === undefined, l.mode, l.vision, vb.w, vb.h, l.flip, toks.map(t => [+t.x, +t.y])].join('|');
+    const hit = views.get(key);
+    if (hit) return hit;
+    const segs = lightBlockers(walls, l.flip);
+    // A token's line of sight runs to the map's edge even by night (a far lamp is seen);
+    // a lamp's only as far as its pool.
+    const all = { x0: 0, y0: 0, x1: vb.w, y1: vb.h };
+    const box = (x, y, r) => ({ x0: Math.max(0, x - r), y0: Math.max(0, y - r), x1: Math.min(vb.w, x + r), y1: Math.min(vb.h, y + r) });
+    const viewers = toks.map(t => ({ x: +t.x, y: +t.y, r: night ? l.vision : Infinity,
+        poly: geo === undefined ? [] : visionPolygon(+t.x, +t.y, segs, all) }));
+    const lamps = night ? walls.lamps.map(p => ({ ...p, poly: visionPolygon(p.x, p.y, segs, box(p.x, p.y, p.r)) })) : [];
+    const view = { night, viewers, lamps };
+    views.set(key, view);
+    if (views.size > 8) views.delete(views.keys().next().value);
+    return view;
+}
+
+// Exploration memory (« mode Explorateur »): what a view has once seen stays drawn, dimmed,
+// once it is out of sight again — tokens there are not shown, only the ground. A bit raster
+// of the map at half a cell (at most EXPLORE_MAX a side), one per viewer ('table' for the
+// whole table), per map, geometry version and epoch.
+// shortcut: kept per browser (localStorage), so another device — or an overlay started late
+// — remembers only what it saw itself; old maps' rasters are never pruned (≤ 8 KB each).
+const EXPLORE_MAX = 256;
+const _explore = new Map();   // key → { bits, rev, seen (last view marked), cv, cvRev }
+function exploreDims(st) {
+    const vb = mapVB(st), g = mapGrid(st);
+    const step = Math.max((g?.cell || vb.w / 30) / 2, vb.w / EXPLORE_MAX, vb.h / EXPLORE_MAX);
+    return { step, cols: Math.ceil(vb.w / step), rows: Math.ceil(vb.h / step) };
+}
+// The samples of the raster inside a polygon, row by row: span(j, i0, i1), both ends
+// included. Even-odd, like _inPoly().
+function _exploreSpans(poly, d, span) {
+    if (poly.length < 3) return;
+    const rows = new Map();
+    for (let i = 0, j = poly.length - 1; i < poly.length; j = i++) {
+        const [xi, yi] = poly[i], [xj, yj] = poly[j];
+        if (yi === yj) continue;
+        const lo = Math.min(yi, yj) / d.step - .5, hi = Math.max(yi, yj) / d.step - .5;
+        for (let r = Math.max(0, Math.ceil(lo)), e = Math.min(d.rows - 1, Math.ceil(hi) - 1); r <= e; r++) {
+            const x = (xj - xi) * ((r + .5) * d.step - yi) / (yj - yi) + xi, l = rows.get(r);
+            if (l) l.push(x); else rows.set(r, [x]);
+        }
+    }
+    for (const [r, xs] of rows) {
+        xs.sort((a, b) => a - b);
+        for (let p = 1; p < xs.length; p += 2) {
+            const i0 = Math.max(0, Math.ceil(xs[p - 1] / d.step - .5)), i1 = Math.min(d.cols - 1, Math.ceil(xs[p] / d.step - .5) - 1);
+            if (i0 <= i1) span(r, i0, i1);
+        }
+    }
+}
+// Mark every sample the view sees now; true when something new was seen.
+function exploreMark(bits, d, view) {
+    let changed = false;
+    const mark = k => { if (!(bits[k >> 3] & (1 << (k & 7)))) { bits[k >> 3] |= 1 << (k & 7); changed = true; } };
+    const disc = (p, x, y) => (x - p.x) * (x - p.x) + (y - p.y) * (y - p.y) <= p.r * p.r;
+    let lit = null;   // by night, what the lamps light
+    if (view.night && view.viewers.some(v => v.poly.length > 2)) {
+        lit = new Uint8Array(d.cols * d.rows);
+        for (const p of view.lamps) _exploreSpans(p.poly, d, (j, i0, i1) => {
+            for (let i = i0; i <= i1; i++) if (disc(p, (i + .5) * d.step, (j + .5) * d.step)) lit[j * d.cols + i] = 1;
+        });
+    }
+    for (const v of view.viewers) _exploreSpans(v.poly, d, (j, i0, i1) => {
+        for (let i = i0; i <= i1; i++) {
+            const k = j * d.cols + i;
+            if (!lit || lit[k] || disc(v, (i + .5) * d.step, (j + .5) * d.step)) mark(k);
+        }
+    });
+    return changed;
+}
+// The memory of `who` on this map, with what the view sees now added: { step, cols, rows,
+// bits, key, rev }, or null when the map is not lit.
+function exploreMemory(st, view, who) {
+    const l = mapLight(st);
+    if (!l || !view) return null;
+    const d = exploreDims(st), n = Math.ceil(d.cols * d.rows / 8);
+    const key = `aria-explore:${String(st.mapId ?? '').replace(/[^\w-]/g, '').slice(0, 64)}:${l.v}:${l.ex}:${who || 'table'}`;
+    let mem = _explore.get(key);
+    if (!mem || mem.bits.length !== n) {
+        mem = { bits: new Uint8Array(n), rev: 0, seen: null, cv: null, cvRev: -1 };
+        try {
+            const s = localStorage.getItem(key), b = s ? atob(s) : '';
+            if (b.length === n) for (let i = 0; i < n; i++) mem.bits[i] = b.charCodeAt(i);
+        } catch { /* unreadable: start empty */ }
+        _explore.set(key, mem);
+    }
+    if (mem.seen !== view && exploreMark(mem.bits, d, view)) {
+        mem.rev++;
+        try {
+            let s = '';
+            for (let i = 0; i < n; i += 4096) s += String.fromCharCode(...mem.bits.subarray(i, i + 4096));
+            localStorage.setItem(key, btoa(s));
+        } catch { /* full or blocked: kept for this page only */ }
+    }
+    mem.seen = view;
+    return { ...d, bits: mem.bits, key, rev: mem.rev };
+}
+// The memory as a small picture: opaque where explored, clear elsewhere. The browser's
+// smoothing when it is stretched over the map softens the half-cell steps.
+function _exploreCanvas(mem) {
+    const entry = _explore.get(mem.key);
+    if (entry?.cv && entry.cvRev === mem.rev) return entry.cv;
+    const cv = entry?.cv || document.createElement('canvas');
+    cv.width = mem.cols; cv.height = mem.rows;
+    const g = cv.getContext('2d'), img = g.createImageData(mem.cols, mem.rows), px = new Uint32Array(img.data.buffer);
+    for (let k = 0; k < px.length; k++) if (mem.bits[k >> 3] & (1 << (k & 7))) px[k] = 0xFFFFFFFF;
+    g.putImageData(img, 0, 0);
+    if (entry) { entry.cv = cv; entry.cvRev = mem.rev; }
+    return cv;
+}
+
+// The darkness of a lit map, painted on a canvas stretched over the picture (both panels and
+// the overlay): ink everywhere, cut out by what someone of the view sees — by day each line
+// of sight whole, by night each viewer's own light (full out to 70 % of its radius, dusk to
+// the rim) and the pools of the lamps in sight, each lamp cut by its own line of sight. Ground
+// once seen (`explored`) keeps 60 % of the darkness. The ink is the canvas's CSS color.
+// Does nothing when the last drawing is still right.
+const LIGHT_PX = 1024;   // the darkness is soft: it needs no more pixels than this a side
+let _lightSeen = null, _lightLamps = null, _lightLampsOf = null;
+function paintLight(cv, view, vb, explored) {
+    const last = cv._light;
+    if (last && last.view === view && last.bits === explored?.bits && last.rev === explored?.rev && last.w === vb.w && last.h === vb.h) return;
+    const k = LIGHT_PX / Math.max(vb.w, vb.h), w = Math.max(1, Math.round(vb.w * k)), h = Math.max(1, Math.round(vb.h * k));
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    const g = cv.getContext('2d');
+    if (!g) return;
+    cv._light = { view, bits: explored?.bits, rev: explored?.rev, w: vb.w, h: vb.h };
+    const layer = old => {
+        const c = old || document.createElement('canvas');
+        if (c.width !== w || c.height !== h) { c.width = w; c.height = h; }
+        const x = c.getContext('2d');
+        x.setTransform(1, 0, 0, 1, 0, 0);
+        x.clearRect(0, 0, w, h);
+        x.setTransform(w / vb.w, 0, 0, h / vb.h, 0, 0);
+        return x;
+    };
+    const path = polys => {
+        const p = new Path2D();
+        for (const poly of polys) {
+            if (poly.length < 3) continue;
+            p.moveTo(poly[0][0], poly[0][1]);
+            for (let i = 1; i < poly.length; i++) p.lineTo(poly[i][0], poly[i][1]);
+            p.closePath();
+        }
+        return p;
+    };
+    const pool = (x, p) => {
+        if (!(p.r > 0) || p.poly.length < 3) return;
+        const f = x.createRadialGradient(p.x, p.y, 0, p.x, p.y, p.r);
+        f.addColorStop(0, '#fff'); f.addColorStop(.7, '#fff'); f.addColorStop(1, 'rgba(255,255,255,0)');
+        x.save();
+        x.clip(path([p.poly]));
+        x.fillStyle = f;
+        x.fillRect(p.x - p.r, p.y - p.r, p.r * 2, p.r * 2);
+        x.restore();
+    };
+    const seen = layer(_lightSeen);
+    _lightSeen = seen.canvas;
+    seen.fillStyle = '#fff';
+    const sight = path(view.viewers.map(v => v.poly));
+    if (!view.night) seen.fill(sight);
+    else {
+        // The lamps change with the doors only: their light is kept between two steps of a token.
+        const id = view.lamps.map(p => p.poly);
+        if (!_lightLampsOf || _lightLampsOf.w !== w || _lightLampsOf.h !== h || _lightLampsOf.vw !== vb.w
+            || _lightLampsOf.id.length !== id.length || id.some((p, i) => p !== _lightLampsOf.id[i])) {
+            const x = layer(_lightLamps);
+            _lightLamps = x.canvas;
+            view.lamps.forEach(p => pool(x, p));
+            _lightLampsOf = { w, h, vw: vb.w, id };
+        }
+        seen.save();
+        seen.clip(sight);
+        seen.drawImage(_lightLamps, 0, 0, vb.w, vb.h);
+        seen.restore();
+        view.viewers.forEach(v => pool(seen, v));
+    }
+    cv._ink ||= getComputedStyle(cv).color;
+    g.globalCompositeOperation = 'source-over';
+    g.globalAlpha = 1;
+    g.filter = 'none';
+    g.clearRect(0, 0, w, h);
+    g.fillStyle = cv._ink;
+    g.fillRect(0, 0, w, h);
+    g.globalCompositeOperation = 'destination-out';
+    if (explored) {
+        g.globalAlpha = .4;
+        g.drawImage(_exploreCanvas(explored), 0, 0, explored.cols * explored.step * k, explored.rows * explored.step * k);
+        g.globalAlpha = 1;
+    }
+    g.filter = `blur(${LIGHT_PX * .003}px)`;
+    g.drawImage(_lightSeen, 0, 0);
+    g.filter = 'none';
+}
+
+// The manual fog of a tactical map, painted the same way: the ops replayed in order, soft
+// edges for the table. The margin keeps the blur from thinning the fog along the map's edge.
+let _fogLayer = null;
+function paintFog(cv, fog, vb, sharp) {
+    const key = JSON.stringify([fog, vb.w, vb.h, !!sharp]);
+    if (cv._fog === key) return;
+    const k = LIGHT_PX / Math.max(vb.w, vb.h), w = Math.max(1, Math.round(vb.w * k)), h = Math.max(1, Math.round(vb.h * k)), pad = 32;
+    if (cv.width !== w || cv.height !== h) { cv.width = w; cv.height = h; }
+    const g = cv.getContext('2d');
+    if (!g) return;
+    cv._fog = key;
+    const c = _fogLayer ||= document.createElement('canvas');
+    c.width = w + pad * 2; c.height = h + pad * 2;
+    const x = c.getContext('2d');
+    x.fillStyle = cv._ink ||= getComputedStyle(cv).color;
+    if (fog.base === 'dark') x.fillRect(0, 0, c.width, c.height);
+    x.setTransform(w / vb.w, 0, 0, h / vb.h, pad, pad);
+    for (const o of fog.ops) {
+        x.beginPath();
+        o.pts.forEach((q, i) => i ? x.lineTo(q[0], q[1]) : x.moveTo(q[0], q[1]));
+        x.globalCompositeOperation = o.t === 'h' ? 'source-over' : 'destination-out';
+        x.fill();
+    }
+    g.clearRect(0, 0, w, h);
+    if (!sharp) g.filter = `blur(${LIGHT_PX * .006}px)`;
+    g.drawImage(c, -pad, -pad);
+    g.filter = 'none';
+}
+
+// Was this point of the map ever seen?
+function exploreSeen(mem, x, y) {
+    if (!mem) return false;
+    const i = Math.floor(x / mem.step), j = Math.floor(y / mem.step);
+    if (i < 0 || j < 0 || i >= mem.cols || j >= mem.rows) return false;
+    const k = j * mem.cols + i;
+    return !!(mem.bits[k >> 3] & (1 << (k & 7)));
+}
+
+// Does someone of this view see the point? In their line of sight, and lit: by day always,
+// by night within their own light or inside a lamp's pool that reaches the point.
+function lightSees(view, x, y) {
+    if (!view) return true;
+    return view.viewers.some(v => _inPoly(v.poly, x, y) && (!view.night || Math.hypot(x - v.x, y - v.y) <= v.r
+        || view.lamps.some(p => Math.hypot(x - p.x, y - p.y) <= p.r && _inPoly(p.poly, x, y))));
 }
 
 // The manual fog of a tactical map, checked and normalised (it comes off Ably on the

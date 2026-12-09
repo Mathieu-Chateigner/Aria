@@ -382,6 +382,8 @@ function _mapZoneLayer(clear, fog, vb = { w: 100, h: 100 }) {
 //         ruler: { on, toggle() } | null (the measuring button), rulerCls,
 //         tool: 'ruler' | 'ping' | 'rect' | null, sideTools: [nodes] (the GM's vertical toolbar),
 //         fog: mapFog(map) | null, fogSee (the GM sees through it), onRect({x, y}, {x, y}),
+//         light: lightView() | null, lightSee (the GM sees through it), lightWalls: [[ax, ay, bx, by]],
+//         explored: exploreMemory() | null,
 //         onRuler([[x,y],[x,y]] | null), onPing({x, y}, shift), onViewChange({x, y, k}, byUser) }
 //
 // Measuring: a right-click drag always measures; with tool 'ruler' a left drag does too.
@@ -401,20 +403,24 @@ function mapView(container, opts) {
 
     // The URL arrives over Ably on the player's side: only our own public storage.
     const url = _fileUrl(opts.imageUrl);
-    if (v.img.getAttribute('src') !== url) { v.img.setAttribute('src', url); _mapViewFit(v); }
+    if (v.url !== url) { v.url = url; _mapViewPicture(v, url); _mapViewFit(v); }
     v.img.alt = opts.alt || '';
     v.title.textContent = opts.title || '';
     v.kicker.textContent = opts.kicker || '';
 
-    const grid = _mapGridLayer(opts.grid, vb);
-    v.grid.replaceWith(grid);
-    v.grid = grid;
-    const zones = _mapZoneLayer(opts.zones?.[0] || [], opts.zones?.[1] || [], vb);
-    v.zones.replaceWith(zones);
-    v.zones = zones;
-    const fogL = _mapFogLayer(opts.fog || null, vb, !!opts.fogSee);
-    v.fog.replaceWith(fogL);
-    v.fog = fogL;
+    // A state arrives on every token move: a layer is only rebuilt when what it draws changed.
+    _mapLayer(v, 'grid', [opts.grid, vb], () => _mapGridLayer(opts.grid, vb));
+    _mapLayer(v, 'zones', [opts.zones, vb], () => _mapZoneLayer(opts.zones?.[0] || [], opts.zones?.[1] || [], vb));
+    v.fog.style.display = opts.fog ? '' : 'none';
+    v.fog.classList.toggle('see', !!opts.fogSee);
+    if (opts.fog) paintFog(v.fog, opts.fog, vb, !!opts.fogSee);
+    v.light.style.display = opts.light ? '' : 'none';
+    v.light.classList.toggle('see', !!opts.lightSee);
+    if (opts.light) paintLight(v.light, opts.light, vb, opts.explored);
+    mapAnim(v.anim, opts.light, vb);
+    const fogEdges = opts.fog && opts.fogSee ? opts.fog.ops.filter(o => o.t === 'r').map(o => o.pts) : null;
+    const walls = opts.light && opts.lightSee && opts.lightWalls || null;
+    _mapLayer(v, 'edges', [fogEdges, walls, vb], () => _mapEdgeLayer(fogEdges, walls, vb));
     fill(v.extra, ...(opts.extra || []));
     reconcile(v.pins, (opts.pins || []).map(p => [p.id, p]),
         id => el('div', { onpointerdown: e => v.opts.onPinDown?.(e, id) },
@@ -488,6 +494,18 @@ function mapView(container, opts) {
     _mapViewPlaceCard(v);
 }
 
+// The picture, behind its small preview while it loads and decodes: swapped in one go, so
+// the first pan never waits on a decode.
+function _mapViewPicture(v, url) {
+    const show = (src, preview) => { v.img.classList.toggle('preview', preview); v.img.setAttribute('src', src); };
+    const mini = mapPreviewUrl(url);
+    if (!mini) { show(url, false); return; }
+    show(mini, true);
+    const full = new Image();
+    full.src = url;
+    full.decode().catch(() => {}).then(() => { if (v.url === url) show(url, false); });
+}
+
 // The card node of a container's view, or null.
 function mapViewCard(container) { return container?._mapView?.card || null; }
 
@@ -495,7 +513,10 @@ function _mapViewBuild(container) {
     const v = { k: 1, tx: 0, ty: 0, card: null, cardKey: null, cardAt: null, opts: {} };
     v.img = el('img', { className: 'aria-map', draggable: false });
     v.zones = document.createElementNS(SVG_NS, 'svg');
-    v.fog = document.createElementNS(SVG_NS, 'svg');
+    v.fog = el('canvas', { className: 'map-fog' });
+    v.light = el('canvas', { className: 'map-light' });
+    v.anim = el('canvas', { className: 'map-anim' });
+    v.edges = document.createElementNS(SVG_NS, 'svg');
     v.grid = document.createElementNS(SVG_NS, 'svg');
     v.extra = el('div', { className: 'map-extra' });
     v.pins = el('div', { className: 'map-pins' });
@@ -503,7 +524,8 @@ function _mapViewBuild(container) {
     v.measure = el('div', { className: 'map-measure' });
     // Rulers and pings, ours and everyone else's. Keyed nodes: one ruler per author.
     v.fx = el('div', { className: 'map-fx' });
-    v.frame = el('div', { className: 'aria-frame', id: 'map-frame' }, v.img, v.grid, v.zones, v.fog, v.extra, v.toks, v.pins, v.measure, v.fx);
+    v.frame = el('div', { className: 'aria-frame', id: 'map-frame' }, v.img, v.anim, v.grid, v.zones, v.fog, v.light, v.edges, v.extra, v.toks, v.pins, v.measure, v.fx);
+    v.frame.style.setProperty('--map-grain', _mapGrain());
     v.world = el('div', { className: 'map-world' }, v.frame);
     v.viewport = el('div', { className: 'map-viewport' }, v.world);
     v.title = el('div', { className: 'map-cart-title' });
@@ -524,6 +546,7 @@ function _mapViewBuild(container) {
             v.rulerBtn = zoomBtn('⟷', 'Mesurer (M) · clic droit-glisser mesure aussi', () => v.opts.ruler?.toggle())));
     fill(container, v.root);
     v.img.addEventListener('load', () => {
+        v.img.style.setProperty('--ar', v.img.naturalWidth / v.img.naturalHeight);
         _mapViewPlaceCard(v);
         if (v.pendingView) mapViewSetView(container, v.pendingView);
     });
@@ -587,7 +610,23 @@ function _mapViewBuild(container) {
 
 // `byUser`: the change came from a hand on the map (wheel, drag, a button) — which is
 // what stops « Suivre le MJ » — and not from a view applied by the code.
+// Film grain over every map: one small tile of noise, made once.
+let _mapGrainUrl = null;
+function _mapGrain() {
+    if (_mapGrainUrl) return _mapGrainUrl;
+    const c = el('canvas', { width: 128, height: 128 }), x = c.getContext('2d'), d = x.createImageData(128, 128);
+    for (let i = 0; i < d.data.length; i += 4) {
+        d.data[i] = d.data[i + 1] = d.data[i + 2] = Math.random() < .5 ? 0 : 255;
+        d.data[i + 3] = Math.random() * 255;
+    }
+    x.putImageData(d, 0, 0);
+    return _mapGrainUrl = `url(${c.toDataURL()})`;
+}
+
 function _mapViewApply(v, byUser = false) {
+    v.world.classList.add('moving');
+    clearTimeout(v.movingTimer);
+    v.movingTimer = setTimeout(() => v.world.classList.remove('moving'), 220);
     v.world.style.transform = `translate(${v.tx}px, ${v.ty}px) scale(${v.k})`;
     // Pins, names and tokens keep their size while the map zooms (CSS divides by it).
     v.world.style.setProperty('--map-k', v.k);
@@ -799,32 +838,33 @@ function _mapViewRectDrag(v, e) {
     target.addEventListener('pointercancel', end);
 }
 
-// The manual fog of a tactical map (mapFog() in aria-supabase.js): one ink rectangle cut by
-// an SVG <mask> replaying the ops in order — white is fog, black is revealed. The table gets
-// opaque ink with soft edges; the GM (`see`) sees through it, darkened, with the revealed
-// areas outlined in dashed violet. Above the grid and the zones, under tokens and pins:
-// the player's own token stays visible on top.
-function _mapFogLayer(fog, vb, see) {
+// The layer `name` of the view, rebuilt by make() when `key` (plain data) changed.
+function _mapLayer(v, name, key, make) {
+    const k = JSON.stringify(key);
+    v.keys ||= {};
+    if (v.keys[name] === k) return;
+    v.keys[name] = k;
+    const node = make();
+    v[name].replaceWith(node);
+    v[name] = node;
+}
+
+// What only the GM sees of the fog and the darkness (paintFog() / paintLight() in
+// aria-supabase.js draw those): revealed areas outlined in dashed violet, and the walls and
+// closed doors that cut sight.
+function _mapEdgeLayer(fogEdges, walls, vb) {
     const svg = document.createElementNS(SVG_NS, 'svg');
-    svg.setAttribute('class', 'map-fog' + (see ? ' see' : ''));
-    if (!fog) return svg;
-    const at = (n, attrs) => { const e = document.createElementNS(SVG_NS, n); for (const k in attrs) e.setAttribute(k, attrs[k]); return e; };
+    svg.setAttribute('class', 'map-edges');
     svg.setAttribute('viewBox', `0 0 ${vb.w} ${vb.h}`);
     svg.setAttribute('preserveAspectRatio', 'none');
-    const pad = { x: -vb.w * .1, y: -vb.h * .1, width: vb.w * 1.2, height: vb.h * 1.2 };
-    const filter = at('filter', { id: 'map-fog-soft', filterUnits: 'userSpaceOnUse', ...pad });
-    filter.append(at('feGaussianBlur', { stdDeviation: Math.max(vb.w, vb.h) * .006 }));
-    const mask = at('mask', { id: 'map-fog-mask', maskUnits: 'userSpaceOnUse', ...pad });
-    const g = at('g', see ? {} : { filter: 'url(#map-fog-soft)' });
-    g.append(at('rect', { ...pad, fill: fog.base === 'dark' ? '#fff' : '#000' }));
-    const pts = o => o.pts.map(q => q.join(',')).join(' ');
-    fog.ops.forEach(o => g.append(at('polygon', { points: pts(o), fill: o.t === 'h' ? '#fff' : '#000' })));
-    mask.append(g);
-    const defs = at('defs', {});
-    defs.append(filter, mask);
-    svg.append(defs, at('rect', { class: 'map-fog-ink', x: 0, y: 0, width: vb.w, height: vb.h, mask: 'url(#map-fog-mask)' }));
-    if (see) fog.ops.filter(o => o.t === 'r').forEach(o =>
-        svg.append(at('polygon', { points: pts(o), class: 'map-fog-edge', 'vector-effect': 'non-scaling-stroke' })));
+    const add = (n, attrs) => {
+        const e = document.createElementNS(SVG_NS, n);
+        for (const k in attrs) e.setAttribute(k, attrs[k]);
+        e.setAttribute('vector-effect', 'non-scaling-stroke');
+        svg.append(e);
+    };
+    (fogEdges || []).forEach(p => add('polygon', { points: p.map(q => q.join(',')).join(' '), class: 'map-fog-edge' }));
+    if (walls?.length) add('path', { class: 'map-light-wall', d: walls.map(([ax, ay, bx, by]) => `M${ax} ${ay}L${bx} ${by}`).join('') });
     return svg;
 }
 
@@ -2032,6 +2072,8 @@ let config = JSON.parse(localStorage.getItem('aria-config') || '{}');
 function toggleConfig() {
     const ui = document.getElementById('cfg-ui-toggle');
     if (ui) ui.textContent = UI_OLD ? 'Interface : ancienne — passer à la nouvelle' : "Interface : nouvelle — passer à l'ancienne";
+    const fx = document.getElementById('cfg-map-fx');
+    if (fx) fx.textContent = mapAnimLabel();
     document.getElementById('config-modal').classList.toggle('show');
     document.getElementById('config-scrim').classList.toggle('show');
 }
@@ -2284,11 +2326,12 @@ let focusIdx = 0;
 // ═══════════════════════════════════════════
 //  COFFRES — shared inventories (a ship's cargo and purse, a group chest…)
 // ═══════════════════════════════════════════
-// The GM prepares them (Coffres tab); players see the visible ones in their Inventaire.
-// The rows are the GM's (RLS), so the GM is the only writer: a player's click is a
-// `stash-op` the GM applies with applyStashOp, then republishes `stash-state`. Ops are
-// deltas, so two players clicking + at once add up instead of overwriting each other.
-// shortcut: with no GM connected, players read the last state and cannot edit.
+// The GM prepares them (Coffres tab: name, shared or not — its own rows); players see
+// the shared ones in their Inventaire. The contents (items, purse) change only through
+// stash_op() (specs/campaign_stashes.sql), for the GM and the players alike, GM online
+// or not: an op is a delta applied under a row lock, so two players clicking + at once
+// add up. sendStashOp() applies it here at once with applyStashOp (the same rule), then
+// keeps the server's answer; `stash-changed` on aria-damage tells the others to reload.
 const STASH_COINS = {
     ancient: [
         { key: 'couronne', label: 'Couronne', color: '#eca456' },
@@ -2300,9 +2343,11 @@ const STASH_COINS = {
 };
 function stashCoins(ariaType) { return STASH_COINS[ariaType === 'contemporary' ? 'contemporary' : 'ancient']; }
 
-// Apply one op to `stashes` in place; true when something changed. The one rule for
-// both panels: the GM runs it on its own clicks ({ gm: true }: hidden stashes too) and
-// on the players' `stash-op` (visible stashes only). Everything remote is clamped.
+// Apply one op to `stashes` in place; true when something changed. Mirrors stash_op():
+// the GM ({ gm: true }) reaches hidden stashes too, a player the visible ones. item-add
+// adds `qty` (default 1) to the item of that name, any case, else makes a row; a
+// quantity never goes below 0 — the op is refused instead (a « Prendre » on an item
+// someone just took fails). Coins are clamped at 0.
 function applyStashOp(stashes, op, ariaType, { gm = false } = {}) {
     const o = op || {};
     const s = (stashes || []).find(x => x.id === o.stash && (gm || x.visible));
@@ -2315,14 +2360,21 @@ function applyStashOp(stashes, op, ariaType, { gm = false } = {}) {
     switch (o.t) {
         case 'item-add': {
             const n = name(o.name);
-            if (!n || s.items.length >= 200) return false;
-            s.items.push({ id: uid(), name: n, qty: 1 });
+            if (!n) return false;
+            const q = clamp(Math.trunc(_finiteNum(o.qty) ?? 1), 1, 99999);
+            const same = s.items.find(i => String(i.name ?? '').toLowerCase() === n.toLowerCase());
+            if (same) { same.qty = Math.min(99999, (same.qty || 0) + q); return true; }
+            if (s.items.length >= 200) return false;
+            s.items.push({ id: uid(), name: n, qty: q });
             return true;
         }
-        case 'item-qty':
+        case 'item-qty': {
             if (!it || !d) return false;
-            it.qty = clamp((it.qty || 0) + clamp(d, -1000, 1000), 0, 99999);
+            const q = (it.qty || 0) + clamp(d, -1000, 1000);
+            if (q < 0) return false;
+            it.qty = Math.min(99999, q);
             return true;
+        }
         case 'item-name': {
             const n = name(o.name);
             if (!it || !n || n === it.name) return false;
@@ -2341,6 +2393,31 @@ function applyStashOp(stashes, op, ariaType, { gm = false } = {}) {
     return false;
 }
 
+// Send one op: applied here at once, then by stash_op(). The server's stash replaces
+// ours once no other op of this page is in flight on it (an earlier answer would undo
+// a later click). Resolves true when the server took it; on false the caller reloads,
+// since the change shown here is then wrong. `getStashes` is read after the await:
+// the list may have been replaced meanwhile.
+const _stashInFlight = new Map();
+function stashBusy(id) { return (_stashInFlight.get(id) || 0) > 0; }
+async function sendStashOp(getStashes, op, ariaType, { gm = false, charId = null, onChange = () => {} } = {}) {
+    if (!applyStashOp(getStashes(), op, ariaType, { gm })) return false;
+    onChange();
+    _stashInFlight.set(op.stash, (_stashInFlight.get(op.stash) || 0) + 1);
+    const { data } = await sbRpc('stash_op', { p_stash: op.stash, p_op: op, p_char: charId });
+    _stashInFlight.set(op.stash, _stashInFlight.get(op.stash) - 1);
+    if (data && !stashBusy(op.stash)) {
+        const s = getStashes().find(x => x.id === op.stash);
+        if (s) { stashTakeContents(s, data); onChange(); }
+    }
+    return !!data;
+}
+// Copy a server row's contents (stash_op / stash_list / the table) onto a stash.
+function stashTakeContents(s, row) {
+    s.items = Array.isArray(row?.items) ? row.items.filter(i => i && typeof i === 'object').slice(0, 200) : [];
+    s.money = row?.money && typeof row.money === 'object' && !Array.isArray(row.money) ? row.money : {};
+}
+
 // The +/- quantity control of an inventory, vials or stash row.
 function qtyCtrl(value, dec, inc, decDisabled, incDisabled) {
     return el('div', { className: 'inv-qty-ctrl' },
@@ -2349,9 +2426,10 @@ function qtyCtrl(value, dec, inc, decDisabled, incDisabled) {
         el('button', { className: 'qty-btn', textContent: '+', disabled: !!incDisabled, onclick: inc }));
 }
 
-// One stash: purse, items, add field. `onOp(op)` sends the op (GM: apply it; player:
-// publish it). `head` replaces the title (the GM's rename / visible / delete tools).
-function stashCard(s, ariaType, onOp, { readOnly = false, head = null } = {}) {
+// One stash: purse, items, add field. `onOp(op)` sends the op (sendStashOp). `head`
+// replaces the title (the GM's rename / shared / delete tools); `onTake(item)` adds a
+// « Prendre » button per item (the player's: one unit into their own inventory).
+function stashCard(s, ariaType, onOp, { readOnly = false, head = null, onTake = null } = {}) {
     const m = s.money || {};
     const op = o => onOp({ stash: s.id, ...o });
     const coin = c => el('div', { className: 'money-box' },
@@ -2370,7 +2448,7 @@ function stashCard(s, ariaType, onOp, { readOnly = false, head = null } = {}) {
     const doAdd = () => { const name = add.value.trim(); add.value = ''; if (name) op({ t: 'item-add', name }); };
     add.onkeydown = e => { if (e.key === 'Enter') doAdd(); };
     const items = s.items || [];
-    return el('div', { className: 'stash-card' },
+    return el('div', { className: 'stash-card' + (onTake && !readOnly ? ' has-take' : '') },
         el('div', { className: 'stash-head' }, head || el('span', { className: 'stash-name', textContent: s.name || 'Coffre' })),
         el('div', { className: 'inv-money-grid' }, stashCoins(ariaType).map(coin)),
         items.length ? items.map(it => el('div', { className: 'inv-row' },
@@ -2378,8 +2456,11 @@ function stashCard(s, ariaType, onOp, { readOnly = false, head = null } = {}) {
                 onchange: e => { e.target.dataset.v = e.target.value; op({ t: 'item-name', item: it.id, name: e.target.value }); } }),
             qtyCtrl(it.qty ?? 0, () => op({ t: 'item-qty', item: it.id, d: -1 }), () => op({ t: 'item-qty', item: it.id, d: 1 }),
                 readOnly || !it.qty, readOnly),
-            readOnly ? el('span') : el('button', { className: 'del-btn', textContent: '✕', title: 'Retirer',
-                onclick: () => op({ t: 'item-del', item: it.id }) })))
+            el('div', { className: 'inv-row-acts' },
+                onTake && !readOnly && el('button', { className: 'stash-take', textContent: 'Prendre', disabled: !it.qty,
+                    title: 'Prendre 1 dans mon inventaire', onclick: () => onTake(it) }),
+                !readOnly && el('button', { className: 'del-btn', textContent: '✕', title: 'Retirer',
+                    onclick: () => op({ t: 'item-del', item: it.id }) }))))
             : el('div', { className: 'stash-empty', textContent: 'Vide.' }),
         !readOnly && el('div', { className: 'stash-add' }, add,
             el('button', { className: 'stash-add-btn', textContent: '+ Ajouter', onclick: doAdd })));
@@ -2406,7 +2487,7 @@ function renderStashList(box, stashes, ariaType, onOp, opts = {}) {
     }
     box._stashLater = null;
     const refocus = inBox && a.dataset.add ? a.dataset.stash : null;
-    fill(box, (stashes || []).map(s => stashCard(s, ariaType, onOp, { readOnly: opts.readOnly, head: opts.head?.(s) })));
+    fill(box, (stashes || []).map(s => stashCard(s, ariaType, onOp, { readOnly: opts.readOnly, head: opts.head?.(s), onTake: opts.onTake })));
     if (refocus) [...box.querySelectorAll('input[data-add]')].find(i => i.dataset.stash === refocus)?.focus();
 }
 

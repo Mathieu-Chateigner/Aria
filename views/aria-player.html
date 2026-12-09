@@ -339,7 +339,7 @@
                         <span class="section-title">Coffres communs</span>
                         <div class="section-rule"></div>
                     </div>
-                    <div class="stash-note" id="inv-stashes-note">MJ absent : lecture seule.</div>
+                    <div class="stash-note">Partagés par la table : chacun peut y déposer, y prendre et les modifier.</div>
                     <div id="inv-stashes"></div>
                 </div>
             </div>
@@ -684,6 +684,7 @@
         <div style="margin-top:12px;" class="status-row"><div class="status-dot" id="cfg-ably-dot2"></div><span id="cfg-ably-status2">Ably non connecté</span></div>
         <button class="config-save-btn" onclick="saveConfig()">Reconnecter</button>
         <button class="config-save-btn" style="margin-top:8px;background:rgba(236,164,86,.08);" onclick="copyOverlayUrl()">Copier URL Overlay (OBS)</button>
+        <button class="config-save-btn" id="cfg-map-fx" style="margin-top:8px;background:none;border:1px solid var(--line2);" onclick="mapAnimCycle(this)">Animations des cartes</button>
         <button class="config-save-btn" id="cfg-ui-toggle" style="margin-top:8px;background:none;border:1px solid var(--line2);" onclick="toggleUiOld()">Interface</button>
     </div>
 
@@ -696,6 +697,7 @@
     <script src="../js/vendor/ably.min-2.29.0.js"></script>
     <script src="../js/aria-supabase.js"></script>
     <script src="../js/aria-roll.js"></script>
+    <script src="../js/aria-mapfx.js"></script>
     <script src="../js/aria-shared.js"></script>
     <script src="../js/aria-player.js"></script>
 

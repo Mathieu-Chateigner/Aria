@@ -165,23 +165,25 @@ function _owZones(charId) {
     const blur = Math.max(_owVB().w, _owVB().h) * .006;
     const soft = `<defs><filter id="ow-map-soft" x="-10%" y="-10%" width="120%" height="120%"><feGaussianBlur stdDeviation="${blur}"/></filter></defs>`;
     const vb = _owVB();
-    return _owGrid() + `<svg class="ow-map-zones" viewBox="0 0 ${vb.w} ${vb.h}" preserveAspectRatio="none">${soft}${clear}${fog}</svg>` + _owFog();
+    return _owGrid() + `<svg class="ow-map-zones" viewBox="0 0 ${vb.w} ${vb.h}" preserveAspectRatio="none">${soft}${clear}${fog}</svg>`;
 }
 
-// The manual fog of a tactical map, as the table sees it (_mapFogLayer in the panels):
-// opaque ink cut by a mask replaying the ops. mapFog() has already checked every number,
-// so only numbers reach the string.
-function _owFog() {
+// Dynamic lighting and manual fog, as the table sees them (paintLight() / paintFog() in
+// aria-supabase.js): canvases kept between two states and painted only when they change.
+// lightView(), exploreMemory() and mapFog() work from checked numbers only. The walls load
+// once; the widgets redraw when they arrive.
+function _owLightView() {
+    return lightView(mapState, lightGeometry(mapLight(mapState), renderWidgetLayer), MAP_CHAR_ID);
+}
+function _owDarkness(el) {
+    const view = _owLightView(), vb = _owVB();
     const fog = mapFog({ kind: mapState?.kind, fog: mapState?.fogMask });
-    if (!fog) return '';
-    const vb = _owVB();
-    const pad = `x="${-vb.w * .1}" y="${-vb.h * .1}" width="${vb.w * 1.2}" height="${vb.h * 1.2}"`;
-    const ops = fog.ops.map(o => `<polygon points="${o.pts.map(q => q.join(',')).join(' ')}" fill="${o.t === 'h' ? '#fff' : '#000'}"/>`).join('');
-    return `<svg class="ow-map-fog" viewBox="0 0 ${vb.w} ${vb.h}" preserveAspectRatio="none"><defs>`
-         + `<filter id="ow-fog-soft" filterUnits="userSpaceOnUse" ${pad}><feGaussianBlur stdDeviation="${Math.max(vb.w, vb.h) * .006}"/></filter>`
-         + `<mask id="ow-fog-mask" maskUnits="userSpaceOnUse" ${pad}><g filter="url(#ow-fog-soft)">`
-         + `<rect ${pad} fill="${fog.base === 'dark' ? '#fff' : '#000'}"/>${ops}</g></mask></defs>`
-         + `<rect class="ow-fog-ink" x="0" y="0" width="${vb.w}" height="${vb.h}" mask="url(#ow-fog-mask)"/></svg>`;
+    const fogCv = el.querySelector('.ow-map-fog'), lightCv = el.querySelector('.ow-map-light');
+    fogCv.style.display = fog ? '' : 'none';
+    lightCv.style.display = view ? '' : 'none';
+    if (fog) paintFog(fogCv, fog, vb);
+    if (view) paintLight(lightCv, view, vb, exploreMemory(mapState, view, MAP_CHAR_ID));
+    mapAnim(el.querySelector('.ow-map-anim'), view, vb);
 }
 
 // Create the <img> once and only re-assign src when it differs — the setFrameSrc guard,
@@ -199,13 +201,15 @@ function syncMapWidget(el, widget) {
     let img = el.querySelector('img.ow-map-img');
     if (!img) {
         console.log('[OVERLAY] map widget', widget.id, '→ new image |', mapState.imageUrl);
-        el.innerHTML = `<div class="ow-map"><div class="ow-map-frame"><img class="ow-map-img" src="${esc(mapState.imageUrl)}" alt=""><div class="ow-map-zones-wrap"></div><div class="ow-map-pins"></div><div class="ow-map-fx"></div></div></div>`;
+        el.innerHTML = `<div class="ow-map"><div class="ow-map-frame"><img class="ow-map-img" src="${esc(mapState.imageUrl)}" alt=""><canvas class="ow-map-anim"></canvas><div class="ow-map-zones-wrap"></div><canvas class="ow-map-fog"></canvas><canvas class="ow-map-light"></canvas><div class="ow-map-pins"></div><div class="ow-map-fx"></div></div></div>`;
         img = el.querySelector('img.ow-map-img');
     } else if (img.getAttribute('src') !== mapState.imageUrl) {
         console.log('[OVERLAY] map widget', widget.id, '→ re-src |', mapState.imageUrl);
         img.setAttribute('src', mapState.imageUrl);
     }
-    el.querySelector('.ow-map-zones-wrap').innerHTML = _owZones(MAP_CHAR_ID);
+    const zones = _owZones(MAP_CHAR_ID), wrap = el.querySelector('.ow-map-zones-wrap');
+    if (wrap._html !== zones) { wrap._html = zones; wrap.innerHTML = zones; }
+    _owDarkness(el);
     const pos = mapState.positions || {};
     const names = mapState.players || {};
     const vb = _owVB();
@@ -213,7 +217,7 @@ function syncMapWidget(el, widget) {
     // through it. Names arrive over Ably — anyone with the key can publish one.
     // Tokens of a tactical map, under the pins — same look as the panels.
     const g = mapGrid(mapState), cell = g?.cell || vb.w / 30;
-    const toks = visibleTokens(mapState, MAP_CHAR_ID).map(t => {
+    const toks = visibleTokens(mapState, MAP_CHAR_ID, _owLightView()).map(t => {
         const size = Math.max(1, Math.min(4, Number(t.size) || 1)), w = size * cell;
         const name = String(t.name || '?'), hp = t.hp == null ? null : Math.max(0, Math.min(1, +t.hp || 0));
         const cls = ['ow-map-tok', t.kind === 'monstre' && 'monster', hp === 0 && 'dead', t.own && t.own === MAP_CHAR_ID && 'me'].filter(Boolean).join(' ');

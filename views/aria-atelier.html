@@ -1,0 +1,54 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+    <meta charset="UTF-8">
+    <meta http-equiv="Content-Security-Policy" content="script-src 'self'; object-src 'none'; base-uri 'self'">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>ARIA — Atelier de cartes</title>
+    <meta name="theme-color" content="#050608">
+    <link rel="stylesheet" href="../css/aria-tokens.css">
+    <link rel="stylesheet" href="../css/aria-atelier.css">
+</head>
+<body>
+<div class="at-root">
+    <header class="at-bar">
+        <a class="at-back" id="at-back" href="aria-gm.html" title="Retour au panneau MJ">← Table MJ</a>
+        <span class="at-word">Atelier de cartes</span>
+        <span class="at-sep">·</span>
+        <span class="at-mapname" id="at-mapname">…</span>
+        <select class="at-select" id="at-maps" aria-label="Changer de carte" hidden></select>
+        <span class="at-state" id="at-state"></span>
+        <span class="at-grow"></span>
+        <button class="at-btn at-icon" id="at-undo" type="button" title="Annuler (Ctrl+Z)" aria-label="Annuler">↶</button>
+        <button class="at-btn at-icon" id="at-redo" type="button" title="Rétablir (Ctrl+Y)" aria-label="Rétablir">↷</button>
+        <button class="at-btn" id="at-new" type="button">Nouvelle carte</button>
+        <button class="at-btn at-primary" id="at-save" type="button">Enregistrer dans la campagne</button>
+    </header>
+
+    <nav class="at-tools" id="at-tools" aria-label="Outils"></nav>
+
+    <main class="at-stage" id="at-stage">
+        <div class="at-world" id="at-world">
+            <canvas class="at-art" id="at-art"></canvas>
+            <img class="at-img" id="at-img" alt="" hidden>
+        </div>
+        <canvas class="at-over" id="at-over"></canvas>
+        <div class="at-opts" id="at-opts"></div>
+        <div class="at-start" id="at-start" hidden></div>
+    </main>
+
+    <aside class="at-side" id="at-side"></aside>
+
+    <footer class="at-status">
+        <span id="at-cell"></span>
+        <span id="at-zoom"></span>
+        <span class="at-hint" id="at-hint"></span>
+        <span class="at-grow"></span>
+        <span class="at-msg" id="at-msg" role="status"></span>
+    </footer>
+</div>
+<script src="../js/aria-supabase.js"></script>
+<script src="../js/aria-mapgen.js"></script>
+<script src="../js/aria-atelier.js"></script>
+</body>
+</html>

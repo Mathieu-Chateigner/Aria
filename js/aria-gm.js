@@ -294,7 +294,16 @@ async function insertCardHistory(cardId) {
 
 const debouncedSyncPotions = _debouncedListSync(ENT.potion, () => gmPotions);
 
-const debouncedSyncStashes = _debouncedListSync(ENT.stash, () => gmStashes, true);
+// Coffres: the rows (name, shared) are synced like the other lists, then the table is
+// told (`stash-changed`) so the players reload. The contents never go this way (ENT `ro`).
+let _stashSyncTimer = null;
+function debouncedSyncStashes() {
+    clearTimeout(_stashSyncTimer);
+    _stashSyncTimer = setTimeout(async () => {
+        if (!_supabaseReady() || !currentCampaignId) return;
+        if (await sbPutAll(ENT.stash, gmStashes, currentCampaignId, true)) announceStashes();
+    }, 800);
+}
 
 const debouncedSyncFiles = _debouncedListSync(ENT.campaignFile, () => gmFiles);
 
@@ -447,8 +456,8 @@ async function loadFromSupabase() {
                 sbSelectStrict(ENT.campaignNote.table, byPos),
                 sbSelectStrict(ENT.music.table, byPos),
                 sbSelectStrict(ENT.map.table, byPos),
-                // shortcut: until specs/campaign_stashes.sql has run, the table is missing;
-                // the read must not fail the whole load, so a failure keeps the local copy.
+                // Before specs/campaign_stashes.sql has run the table is missing: that
+                // read must not fail the whole load, so a failure keeps the local copy.
                 sbSelectStrict(ENT.stash.table, byPos).catch(e => { console.warn('[GM] stashes not loaded:', e); return null; }),
             ]);
             const store = (which, value) => localStorage.setItem(campKey(which, c.id), JSON.stringify(value));
@@ -708,7 +717,11 @@ function deleteCampaign(id) {
         // aria-gm-maps-{id} / campaign_maps are their only record of the path — deleteMap()
         // already does this one map at a time; this is the same cleanup for the whole campaign.
         const maps = JSON.parse(localStorage.getItem(campKey('maps', id)) || '[]');
-        maps.forEach(m => { if (m.imagePath) deleteFileFromStorage(m.imagePath); });
+        maps.forEach(m => {
+            deleteMapImage(m.imagePath);
+            if (m.grid?.geo) deleteFileFromStorage(mapGeometryPath(m.id, id));
+            if (m.grid?.geo?.board) deleteFileFromStorage(mapBoardPath(m.id, id));
+        });
     } catch(_) {}
     // The child tables come from ENT, so adding a campaign-scoped entity cannot
     // leave rows behind here. This used to be nine hand-written sbDelete calls.
@@ -847,6 +860,7 @@ function initApp() {
     renderPlayerCards();
     renderMonsters();
     renderMapTab();
+    initAtelierBridge();
     renderRollFeed();
     renderCardHistory();
     renderGMPotions();
@@ -1003,15 +1017,9 @@ function initAbly() {
         // Same handshake for monster HP: it is only published when a monster changes,
         // so without this an overlay that started after the last edit shows nothing.
         ablyDamage.subscribe('monster-request', () => publishMonsterStateToOverlay());
-        // Coffres: a joining player asks for the state; a player's edit is an op this
-        // panel applies. Only from a player of this table (clientId bound by the token):
-        // an overlay token can publish here too and carries none.
-        ablyDamage.subscribe('stash-request', () => publishStashes());
-        ablyDamage.subscribe('stash-op', msg => {
-            if (!players.get(msg.clientId)?.online) return;
-            if (applyStashOp(gmStashes, msg.data, currentCampaignType)) saveStashes();
-        });
-        publishStashes();
+        // Coffres: someone changed one (stash_op), reload the contents. A message
+        // with no clientId comes from an overlay token: ignored.
+        ablyDamage.subscribe('stash-changed', msg => { if (msg.clientId && msg.clientId !== 'gm-' + currentCampaignId) reloadStashes(); });
         // Incoming move requests are remote-controlled — anyone holding the Ably key can
         // publish one — so charId is validated the same way handlePresence() validates it.
         ablyMap.subscribe('move-request', msg => {
@@ -1053,7 +1061,9 @@ function initAbly() {
         // The name on a roll is the sender's, not whatever the payload says: a player
         // cannot roll under someone else's name. Unknown sender (roster not in yet) keeps
         // the claimed name — it is display, and presence fills the roster within a second.
-        const rolledBy = msg => ({ ...msg.data, char: players.get(msg.clientId)?.name || msg.data?.char });
+        // `care` (a Soigner on « Autre ») is honoured from a player of this table only.
+        const rolledBy = msg => ({ ...msg.data, char: players.get(msg.clientId)?.name || msg.data?.char,
+            care: players.has(msg.clientId) ? msg.data?.care : undefined });
         ablyRolls.subscribe('roll', msg => { if (!msg.data) return; console.log('[GM] received roll from', msg.data.char, '| skill:', msg.data.skillName, '| roll:', msg.data.roll, '| threshold:', msg.data.threshold, '| success:', msg.data.success); handleIncomingRoll(rolledBy(msg)); });
         ablyRollsHidden.subscribe('roll', msg => { if (!msg.data) return; console.log('[GM] received HIDDEN roll from', msg.data.char, '| skill:', msg.data.skillName, '| roll:', msg.data.roll); handleIncomingRoll(rolledBy(msg)); });
         ablyCards.subscribe('draw',     msg => { console.log('[GM] received card draw:', msg.data?.cardId, 'by player'); if (msg.clientId) handlePlayerCard({ ...msg.data, playerName: players.get(msg.clientId)?.name || msg.data?.playerName }); });
@@ -1761,8 +1771,8 @@ function _renderAmfAttacks() {
 // Apply damage to the selected monster in the GM roll panel.
 // Monster HP changes, from every place that makes them (console, card, bottom bar).
 // Damage goes through the monster's armour; healing is capped at maxPV.
-function damageMonster(m, dmg) {
-    m.pv = Math.max(0, m.pv - Math.max(0, dmg - (m.armor || 0)));
+function damageMonster(m, dmg, { pierce = false } = {}) {
+    m.pv = Math.max(0, m.pv - Math.max(0, dmg - (pierce ? 0 : m.armor || 0)));
     _afterMonsterHP(m, 'dmg');
 }
 function healMonster(m, amt) {
@@ -2157,6 +2167,7 @@ function handleIncomingRoll(data) {
         bonusMalus: _finiteNum(data.bonusMalus) ?? 0,
         success: data.success === null || data.success === undefined ? data.success : !!data.success,
         hidden: !!data.hidden,
+        care: _rollCare(data.care),
     };
     if (data.playerId !== 'gm') rollRow?.push({ kind: 'roll', ...data, skillName: String(data.skillName ?? '') });
     rollFeed.unshift({ ...data, receivedAt: Date.now() });
@@ -2238,9 +2249,36 @@ function renderRollFeed() {
                     !isDie && el('div', { className: `re-verdict ${vcls[type]}`, textContent: verdicts[type] }),
                     at && el('div', { className: 're-time',
                         textContent: new Date(at).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) })),
-                el('div', { className: 're-roll', textContent: roll })));
+                el('div', { className: 're-roll', textContent: roll }),
+                d.care && _careControl(d, roll)));
         });
     });
+}
+// A player's Soigner on « Autre » (an NPC, an animal…): { kind: 'heal' | 'wound', target }.
+function _rollCare(c) {
+    if (!c || (c.kind !== 'heal' && c.kind !== 'wound')) return undefined;
+    return { kind: c.kind, target: String(c.target ?? '').slice(0, 40) || 'Autre',
+             done: typeof c.done === 'string' ? c.done.slice(0, 80) : undefined };
+}
+// Under such a roll: apply its die to one of the campaign's monsters, once. A wound
+// from a failed Soigner ignores armour (it is not a blow).
+function _careControl(d, amount) {
+    const heal = d.care.kind === 'heal';
+    if (d.care.done) return el('div', { className: 're-care done', textContent: `✓ ${heal ? '+' : '−'}${amount} PV → ${d.care.done}` });
+    if (!monsters.length) return el('div', { className: 're-care done', textContent: 'Aucun monstre à qui l’appliquer.' });
+    const pick = el('select', { className: 're-care-pick' },
+        monsters.map(m => el('option', { value: String(m.id), textContent: `${m.name} (${m.pv}/${m.maxPV})`,
+            selected: m.name.toLowerCase() === d.care.target.toLowerCase() })));
+    return el('div', { className: 're-care' },
+        el('span', { textContent: `${heal ? '+' : '−'}${amount} PV à` }), pick,
+        el('button', { className: 're-care-btn', textContent: 'Appliquer', onclick: () => {
+            const m = monsters.find(x => String(x.id) === pick.value);
+            if (!m) return;
+            if (heal) healMonster(m, amount); else damageMonster(m, amount, { pierce: true });
+            d.care.done = m.name;
+            localStorage.setItem(rollsKey(), JSON.stringify(rollFeed));
+            renderRollFeed();
+        } }));
 }
 // Clear the roll feed from memory, localStorage, and reset all filter pills.
 function clearRolls() {
@@ -2658,33 +2696,60 @@ function importAlchemyFrom(sourceId, sourceName) {
 }
 
 // ── COFFRES ──────────────────────────────────
-// Shared inventories prepared here; the visible ones go to the players' Inventaire.
-// Every change, the GM's or a player's (stash-op), ends here: save, sync, publish.
+// Shared inventories (see the Coffres note in aria-shared.js). The GM owns the rows:
+// create, rename, share, delete go through the list sync; the contents through
+// sendStashOp like the players'.
 function saveStashes() {
     if (!currentCampaignId) return;
-    localStorage.setItem(campKey('stashes'), JSON.stringify(gmStashes));
+    _storeStashes();
     debouncedSyncStashes();
-    publishStashes();
     renderStashes();
 }
-function publishStashes() {
-    if (ablyDamage && currentCampaignId) ablyDamage.publish('stash-state', { stashes: gmStashes.filter(s => s.visible) });
+function _storeStashes() { if (currentCampaignId) localStorage.setItem(campKey('stashes'), JSON.stringify(gmStashes)); }
+// Tell the table a stash changed; each page reloads what it may see.
+function announceStashes() { if (ablyDamage && currentCampaignId) ablyDamage.publish('stash-changed', {}); }
+async function gmStashOp(op) {
+    const ok = await sendStashOp(() => gmStashes, op, currentCampaignType,
+        { gm: true, onChange: () => { _storeStashes(); renderStashes(); } });
+    if (ok) announceStashes(); else reloadStashes();
 }
-function gmStashOp(op) { if (applyStashOp(gmStashes, op, currentCampaignType, { gm: true })) saveStashes(); }
-function addStash() {
+// Reload the contents from the table; the rows themselves (name, shared) are this
+// panel's, so a pending rename is not undone. A stash with an op in flight is skipped.
+let _stashReloadTimer = null;
+function reloadStashes() {
+    clearTimeout(_stashReloadTimer);
+    _stashReloadTimer = setTimeout(async () => {
+        const camp = currentCampaignId;
+        if (!camp || !_supabaseReady()) return;
+        const rows = await sbSelectOrNull(ENT.stash.table, 'campaign_id=eq.' + encodeURIComponent(camp) + '&select=id,items,money');
+        if (!rows || camp !== currentCampaignId) return;
+        const byId = new Map(rows.map(r => [r.id, r]));
+        gmStashes.forEach(s => { if (byId.has(s.id) && !stashBusy(s.id)) stashTakeContents(s, byId.get(s.id)); });
+        _storeStashes();
+        renderStashes();
+    }, 250);
+}
+// A new stash is written at once (not after the debounce): an op sent on it before
+// its row exists would be refused.
+async function addStash() {
     const input = document.getElementById('stash-new-name');
     const name = input.value.trim().slice(0, 80);
     if (!name || !currentCampaignId) return;
-    gmStashes.push({ id: uid(), name, visible: true, items: [], money: {} });
+    const s = { id: uid(), name, visible: true, items: [], money: {} };
+    gmStashes.push(s);
     input.value = '';
-    saveStashes();
+    _storeStashes();
+    renderStashes();
+    if (_supabaseReady() && await sbPut(ENT.stash, s, currentCampaignId, { position: gmStashes.indexOf(s) })) announceStashes();
 }
-function removeStash(id) {
+async function removeStash(id) {
     const s = gmStashes.find(x => x.id === id);
     if (!s || !confirm(`Supprimer « ${s.name} » et tout son contenu ?`)) return;
-    sbDelete(ENT.stash.table, 'id=eq.' + encodeURIComponent(id));
     gmStashes = gmStashes.filter(x => x.id !== id);
-    saveStashes();
+    _storeStashes();
+    renderStashes();
+    await sbDelete(ENT.stash.table, 'id=eq.' + encodeURIComponent(id));
+    announceStashes();
 }
 function renderStashes() {
     renderStashList(document.getElementById('gm-stash-list'), gmStashes, currentCampaignType, gmStashOp, {
@@ -3294,8 +3359,7 @@ const chat = makeChat({
 });
 
 // Upload a file to Supabase Storage (campaign-files bucket) and return its URL and path.
-async function uploadFileToStorage(file) {
-    const fileId = uid();
+async function uploadFileToStorage(file, fileId = uid()) {
     const parts = file.name.split('.');
     const ext = parts.length > 1 ? parts.pop().toLowerCase() : '';
     const storageName = ext ? `${fileId}.${ext}` : fileId;
@@ -3507,10 +3571,49 @@ async function _shrinkMapImage(file, max = 4096) {
     c.width = Math.round(bmp.width * k); c.height = Math.round(bmp.height * k);
     c.getContext('2d').drawImage(bmp, 0, 0, c.width, c.height);
     bmp.close();
-    const blob = await new Promise(r => c.toBlob(r, 'image/webp', .9));
+    // Past 6 MB (2.4 s at 20 Mb/s) a step down in quality shows less than the wait.
+    let blob = null;
+    for (const q of [.9, .8, .7]) {
+        blob = await new Promise(r => c.toBlob(r, 'image/webp', q));
+        if (!blob || blob.size <= 6 * 1024 * 1024) break;
+    }
     if (!blob || (k === 1 && blob.size >= file.size)) return file;
     // uploadFileToStorage() takes the extension from the name.
     return new File([blob], file.name.replace(/\.[^.]*$/, '') + '.webp', { type: 'image/webp' });
+}
+
+// A map picture in storage. A large one gets a 768 px preview beside it, shown while the
+// full one arrives: `<id>_p.<ext>` has `<id>_p.mini.webp` (mapPreviewUrl() in
+// aria-supabase.js), so nothing about it is stored or published. The preview goes first;
+// without it the picture is uploaded under a plain name.
+async function uploadMapImage(file) {
+    const mini = await _mapPreview(file).catch(() => null);
+    if (!mini) return uploadFileToStorage(file);
+    const id = uid() + '_p';
+    let preview;
+    try { preview = await uploadFileToStorage(mini, id + '.mini'); }
+    catch { return uploadFileToStorage(file); }
+    try { return await uploadFileToStorage(file, id); }
+    catch (e) { deleteFileFromStorage(preview.path); throw e; }
+}
+async function _mapPreview(file) {
+    if (!/^image\/(png|jpeg|webp|bmp)$/.test(file.type)) return null;
+    const bmp = await createImageBitmap(file), k = 768 / Math.max(bmp.width, bmp.height);
+    if (k > .3) { bmp.close(); return null; }
+    const c = document.createElement('canvas');
+    c.width = Math.max(1, Math.round(bmp.width * k)); c.height = Math.max(1, Math.round(bmp.height * k));
+    const g = c.getContext('2d');
+    g.imageSmoothingQuality = 'high';
+    g.drawImage(bmp, 0, 0, c.width, c.height);
+    bmp.close();
+    const blob = await new Promise(r => c.toBlob(r, 'image/webp', .7));
+    return blob && new File([blob], 'mini.webp', { type: 'image/webp' });
+}
+async function deleteMapImage(path) {
+    if (!path) return;
+    const mini = mapPreviewUrl(path);
+    if (mini) deleteFileFromStorage(mini);
+    await deleteFileFromStorage(path);
 }
 
 async function handleMapImageUpload(input) {
@@ -3525,7 +3628,7 @@ async function handleMapImageUpload(input) {
         if (file.size > 20 * 1024 * 1024) { if (status) status.textContent = ''; alert('Image trop volumineuse (max 20 Mo).'); return; }
         if (status) status.textContent = 'Envoi en cours…';
         const old = m.imagePath;
-        const { path, url } = await uploadFileToStorage(file);
+        const { path, url } = await uploadMapImage(file);
         const size = await _imageSize(url).catch(() => null);
         m.imagePath = path;
         m.imageUrl  = url;
@@ -3536,14 +3639,409 @@ async function handleMapImageUpload(input) {
             m.size = size;
             _rescaleMap(m, from, mapVB(m));
         }
+        // Walls imported with the previous picture no longer match this one.
+        _dropMapSources(m);
         saveMaps();
         renderMapTab();
-        if (old) deleteFileFromStorage(old);
+        deleteMapImage(old);
         if (status) { status.textContent = '✓ Image importée.'; setTimeout(() => { status.textContent = ''; }, 2500); }
     } catch (e) {
         if (status) status.textContent = `Erreur : ${e.message}`;
         console.warn('[GM] map image upload failed:', e);
     }
+}
+
+// Walls, doors and lights of a map imported from a Universal VTT file (aria-mapgen.js
+// shape), kept for the dynamic lighting phase. Static, so not in the Ably state
+// (spec decision 6): a JSON object in campaign-files at a path derived from the map id,
+// since campaign_maps has no column for it. `m.grid.geo` = { v, walls, doors, lights }
+// says one exists; mapGrid() drops it, so it is never published. The bucket refuses
+// application/json, the file goes up as text/plain.
+// shortcut: same path on every import — a reader must add ?v=<geo.v> to beat the CDN cache.
+function mapGeometryPath(mapId, camp = currentCampaignId) { return `${camp}/maps/${mapId}.json`; }
+// The Atelier's source of a map drawn there (aria-mapgen.js boardToJSON), beside the
+// geometry; `m.grid.geo.board` says one exists.
+function mapBoardPath(mapId, camp = currentCampaignId) { return `${camp}/maps/${mapId}.board.json`; }
+function _mapFileUrl(path, v) { return `${SUPABASE_URL}/storage/v1/object/public/campaign-files/${path}?v=${encodeURIComponent(v ?? '')}`; }
+
+async function _putMapJSON(path, obj) {
+    await _sbFreshSession();
+    const res = await fetch(`${SUPABASE_URL}/storage/v1/object/campaign-files/${path}`, {
+        method: 'POST',
+        headers: { ...sbAuthHeaders(), 'Content-Type': 'text/plain', 'x-upsert': 'true' },
+        body: JSON.stringify(obj),
+    });
+    if (!res.ok) {
+        const err = await res.json().catch(() => ({}));
+        throw new Error(err.message || `Erreur ${res.status}`);
+    }
+}
+function _putMapGeometry(mapId, geometry) { return _putMapJSON(mapGeometryPath(mapId), geometry); }
+
+// The map's walls and its Atelier source no longer match its picture: both files go.
+function _dropMapSources(m) {
+    if (!m.grid?.geo) return;
+    deleteFileFromStorage(mapGeometryPath(m.id));
+    if (m.grid.geo.board) deleteFileFromStorage(mapBoardPath(m.id));
+    delete m.grid.geo;
+}
+
+function _b64Bytes(b64) {
+    const s = atob(b64), out = new Uint8Array(s.length);
+    for (let i = 0; i < s.length; i++) out[i] = s.charCodeAt(i);
+    return out;
+}
+
+// Import a battle map file into the open map — Universal VTT (.dd2vtt / .uvtt) or a Watabou
+// One Page Dungeon JSON, told apart by content. A UVTT carries its picture; a Watabou
+// dungeon is drawn by drawDungeon(). Then _applyBoard().
+async function handleMapFileImport(input) {
+    const picked = input.files[0];
+    input.value = '';
+    const m = _activeMap();
+    if (!picked || !m) return;
+    if (m.imageUrl && !confirm(`Remplacer l’image de « ${m.name} » par celle du fichier ?`)) return;
+    const say = _mapStatus();
+    say('Lecture du fichier…');
+    try {
+        let data;
+        try { data = JSON.parse(await picked.text()); } catch { throw new Error('fichier illisible (JSON invalide)'); }
+        const base = picked.name.replace(/\.[^.]*$/, '');
+        if (Array.isArray(data?.rects)) {
+            const d = parseWatabou(data);
+            await _applyBoard(m, { ...(await _drawnBoard(d, base)), title: d.title }, say);
+        } else {
+            const u = parseUVTT(data);
+            const ext = u.image.mime.split('/')[1].replace('jpeg', 'jpg');
+            await _applyBoard(m, { raw: new File([_b64Bytes(u.image.b64)], base + '.' + ext, { type: u.image.mime }),
+                                   geometry: u.geometry }, say);
+        }
+    } catch (e) {
+        say(`Erreur : ${e.message}`);
+        console.warn('[GM] map file import failed:', e);
+    }
+}
+
+function _mapStatus() {
+    const status = document.getElementById('map-upload-status');
+    return t => { if (status) status.textContent = t; };
+}
+
+// A cell dungeon (Watabou or generated) drawn as a picture: 70 px a cell (Roll20's and
+// Watabou's default), less for a big one (boardPx()).
+async function _drawnBoard(d, name) {
+    const px = boardPx(d);
+    const canvas = document.createElement('canvas');
+    drawBoard(canvas, d, px, mapColors());
+    return { raw: await _canvasFile(canvas, name), max: BOARD_MAX_PX, geometry: boardGeometry(d, px),
+             notes: d.notes.map(n => ({ ...n, x: n.x * px, y: n.y * px })) };
+}
+
+// Put a board on a map: the picture replaces the image, the map becomes tactical with the
+// board's grid, the fog starts all dark (a new board), and the walls/doors/lights go to
+// storage. Places and tokens already there follow the new size; a note becomes a place
+// nobody has discovered yet, its text as the GM note. `gen` = { type, seed, size } of a
+// generated board, kept to redo it; `board` = its Atelier source (boardToJSON), stored to
+// reopen it there. `keepFog`: a retouch of the same board keeps the fog when the size holds,
+// and the lighting with its opened doors. `max`: the picture's long side.
+async function _applyBoard(m, { raw, max, geometry, notes = [], title = '', gen = null, board = null, keepFog = false }, say) {
+    let uploaded = null;
+    try {
+        say('Préparation de l’image…');
+        const file = await _shrinkMapImage(raw, max);
+        if (file.size > 20 * 1024 * 1024) { say(''); alert('Image trop volumineuse (max 20 Mo).'); return; }
+        say('Envoi en cours…');
+        uploaded = await uploadMapImage(file);
+        const size = await _imageSize(uploaded.url).catch(() => null)
+            || { w: Math.round(geometry.size.w), h: Math.round(geometry.size.h) };
+        const k = size.w / geometry.size.w;
+        const geo = scaleMapGeometry(geometry, k);
+        const n = { walls: geo.walls.length + geo.seeThrough.length, doors: geo.doors.length, lights: geo.lights.length };
+        const hasGeo = n.walls + n.doors + n.lights > 0 || !!board;
+        const flip = keepFog && hasGeo ? await _remapDoors(m, geo) : [];
+        if (board) await _putMapJSON(mapBoardPath(m.id), board);
+        else if (m.grid?.geo?.board) deleteFileFromStorage(mapBoardPath(m.id));
+        if (hasGeo) await _putMapGeometry(m.id, geo);
+        else if (m.grid?.geo) deleteFileFromStorage(mapGeometryPath(m.id));
+        const sameSize = m.kind === 'tactique' && m.size?.w === size.w && m.size?.h === size.h;
+
+        const old = m.imagePath;
+        zoneEditPoiId = null; zoneDraft = []; mapTool = null; mapPlaceMenu = null; calibPts = [];
+        const from = mapVB(m);
+        m.imagePath = uploaded.path;
+        m.imageUrl  = uploaded.url;
+        m.kind = 'tactique';
+        m.size = size;
+        _rescaleMap(m, from, mapVB(m));
+        const keep = m.grid || {};
+        m.grid = { unit: keep.unit ?? 'm', per: keep.per ?? 1.5, snap: keep.snap ?? true, show: keep.show ?? true,
+                   cell: geo.grid.cell, ox: geo.grid.ox, oy: geo.grid.oy };
+        if (hasGeo) m.grid.geo = { v: Date.now(), ...n, ...(gen ? { gen } : {}), ...(board ? { board: 1 } : {}) };
+        if (keepFog && hasGeo && keep.light) m.grid.light = { ...keep.light, flip };
+        if (!(keepFog && sameSize && m.fog)) m.fog = { base: 'dark', ops: [] };
+        notes.forEach(t => m.pois.push({ id: uid(),
+            name: (t.ref ? t.ref + '. ' : '') + t.text.split(/[.\n]/)[0].slice(0, 48),
+            x: t.x * k, y: t.y * k, publicDesc: '', gmNote: t.text, discoveredBy: [], zone: [] }));
+        if (title && /^Carte \d+$/.test(m.name)) m.name = title;
+        saveMaps();
+        renderMapTab();
+        deleteMapImage(old);
+        say(`✓ Carte prête : ${n.walls} mur(s), ${n.doors} porte(s), ${n.lights} lumière(s)`
+            + (notes.length ? `, ${notes.length} lieu(x).` : '.'));
+        setTimeout(() => say(''), 4000);
+    } catch (e) {
+        deleteMapImage(uploaded?.path);
+        throw e;
+    }
+}
+
+// The doors the GM opened or closed, found again in the geometry about to replace the map's.
+async function _remapDoors(m, geo) {
+    const flip = m.grid?.light?.flip;
+    if (!flip?.length || !m.grid.geo) return [];
+    const old = await fetch(_mapFileUrl(mapGeometryPath(m.id), m.grid.geo.v)).then(r => r.ok ? r.json() : null).catch(() => null);
+    return remapFlip(flip, old, geo);
+}
+
+async function _canvasFile(canvas, name) {
+    const blob = await new Promise(r => canvas.toBlob(r, 'image/webp', .9));
+    if (!blob) throw new Error('dessin du plan impossible');
+    return new File([blob], name + '.webp', { type: 'image/webp' });
+}
+
+// A town overview (genTownPlan) on a map: the picture replaces the image, the map becomes
+// a world map (no grid, no walls), and each notable place becomes an undiscovered place.
+async function _applyOverview(m, plan, title, say) {
+    let uploaded = null;
+    try {
+        await document.fonts.load('600 58px "Cormorant Garamond"').catch(() => {});   // the cartouche's lettering
+        const canvas = document.createElement('canvas');
+        drawTownPlan(canvas, plan, mapColors());
+        const raw = await _canvasFile(canvas, `${plan.type}-plan`);
+        say('Envoi en cours…');
+        uploaded = await uploadMapImage(await _shrinkMapImage(raw));
+        const size = await _imageSize(uploaded.url).catch(() => null) || { w: plan.w, h: plan.h };
+        const old = m.imagePath;
+        zoneEditPoiId = null; zoneDraft = []; mapTool = null; mapPlaceMenu = null; calibPts = [];
+        const from = mapVB(m);
+        m.imagePath = uploaded.path;
+        m.imageUrl  = uploaded.url;
+        m.size = size;
+        m.kind = 'monde';
+        _rescaleMap(m, from, mapVB(m));
+        _dropMapSources(m);
+        plan.pois.forEach(t => m.pois.push({ id: uid(), name: t.name, x: t.x, y: t.y,
+            publicDesc: '', gmNote: t.note, discoveredBy: [], zone: [] }));
+        if (/^Carte \d+$/.test(m.name)) m.name = title;
+        saveMaps();
+        renderMapTab();
+        deleteMapImage(old);
+        say(`✓ Carte prête : ${plan.pois.length} lieu(x) à découvrir.`);
+        setTimeout(() => say(''), 4000);
+    } catch (e) {
+        deleteMapImage(uploaded?.path);
+        throw e;
+    }
+}
+
+// ── Generator panel (aria-mapgen.js): a donjon, a grotte, a village or a ville from a
+// seed, previewed, then put on the open map. A village or a ville is either a tactical
+// board (streets and houses, 1.5 m a cell) or an overview of the whole place (a world map
+// with its notable places). Reopens on the map's own recipe when it was generated. ──
+let mapGenPanel = null;   // { type, size, seed, mode: 'plateau' | 'plan' } while open
+const MAPGEN_TYPES = { donjon: 'Donjon', grotte: 'Grotte', village: 'Village', ville: 'Ville' };
+
+function openMapGenPanel(type) {
+    if (mapGenPanel?.type === type) { mapGenPanel = null; renderMapTab(); return; }
+    const g = _activeMap()?.grid?.geo?.gen;
+    mapGenPanel = g?.type === type ? { mode: 'plateau', ...g } : { type, size: 'm', seed: _newSeed(), mode: 'plateau' };
+    renderMapTab();
+}
+function _newSeed() { return Math.floor(Math.random() * 1e9); }
+const _mapGenTown = p => p.type === 'village' || p.type === 'ville';
+const _mapGenPlan = p => _mapGenTown(p) && p.mode === 'plan';
+function _mapGenBuild(p) {
+    if (_mapGenPlan(p)) return genTownPlan(p.seed, p.type, p.size);
+    return { grotte: genCave, village: genVillage, ville: genCity }[p.type]?.(p.seed, p.size) ?? genDungeon(p.seed, p.size);
+}
+
+// Rebuilt only when its recipe changes: the seed field is never rewritten under the caret.
+let _mapGenKey = null;
+function renderMapGenPanel() {
+    const host = document.getElementById('map-gen-panel');
+    if (!host) return;
+    const p = mapGenPanel;
+    host.style.display = p ? '' : 'none';
+    const key = p && `${p.type}/${p.size}/${p.seed}/${p.mode}`;
+    if (key === _mapGenKey) return;
+    _mapGenKey = key;
+    if (!p) { fill(host); return; }
+    const d = _mapGenBuild(p);
+    const preview = el('canvas', { className: 'map-gen-preview' });
+    if (_mapGenPlan(p)) drawTownPlan(preview, d, mapColors());
+    else drawBoard(preview, d, 8, mapColors());
+    const set = (k, v) => { mapGenPanel = { ...mapGenPanel, [k]: v }; renderMapTab(); };
+    const margin = d.outdoor ? 0 : 4;
+    fill(host,
+        el('div', { className: 'map-gen-controls' },
+            el('span', { className: 'map-gen-label', textContent: MAPGEN_TYPES[p.type] || 'Donjon' }),
+            _mapGenTown(p) && el('span', { className: 'map-seg' }, ...[['plateau', 'Plateau', 'Rues et maisons, case de 1,5 m'],
+                ['plan', 'Vue d’ensemble', 'Tout le lieu, ses endroits notables à découvrir']].map(([k, label, title]) =>
+                el('button', { className: 'map-chip' + (p.mode === k ? ' on' : ''), textContent: label, title, onclick: () => set('mode', k) }))),
+            el('span', { className: 'map-seg' }, ...[['s', 'Petit'], ['m', 'Moyen'], ['l', 'Grand']].map(([k, label]) =>
+                el('button', { className: 'map-chip' + (p.size === k ? ' on' : ''), textContent: label, onclick: () => set('size', k) }))),
+            el('label', { className: 'map-grid-field' }, el('span', { textContent: 'Graine' }),
+                el('input', { className: 'map-grid-num', type: 'text', inputMode: 'numeric', value: String(p.seed),
+                    style: { width: '92px' }, title: 'Même graine, même carte',
+                    oninput: e => { e.target.value = e.target.value.replace(/[^0-9]/g, '').slice(0, 10); },
+                    onchange: e => { const v = parseInt(e.target.value, 10); set('seed', Number.isFinite(v) ? v >>> 0 : p.seed); } }),
+                el('button', { className: 'map-chip ghost', textContent: '⟳', title: 'Une autre carte', onclick: () => set('seed', _newSeed()) })),
+            el('span', { className: 'map-gen-label', textContent: _mapGenPlan(p)
+                ? `${d.name} · ${d.pois.length} lieu(x)` : `${d.w - margin} × ${d.h - margin} cases` }),
+            el('button', { className: 'map-chip on', textContent: 'Créer sur cette carte', onclick: applyMapGen }),
+            el('button', { className: 'map-chip ghost', textContent: 'Fermer', onclick: () => { mapGenPanel = null; renderMapTab(); } })),
+        preview);
+}
+
+async function applyMapGen() {
+    const m = _activeMap(), p = mapGenPanel;
+    if (!m || !p) return;
+    if (m.imageUrl && !confirm(`Remplacer l’image de « ${m.name} » par la carte générée ?`)) return;
+    const say = _mapStatus();
+    const name = `${MAPGEN_TYPES[p.type] || 'Donjon'} ${p.seed}`;
+    say('Dessin du plan…');
+    try {
+        if (_mapGenPlan(p)) {
+            const plan = _mapGenBuild(p);
+            mapGenPanel = null;
+            await _applyOverview(m, plan, plan.name || name, say);
+            renderMapTab();
+            return;
+        }
+        const board = await _drawnBoard(_mapGenBuild(p), `${p.type}-${p.seed}`);
+        mapGenPanel = null;
+        await _applyBoard(m, { ...board, title: name, gen: { type: p.type, size: p.size, seed: p.seed } }, say);
+    } catch (e) {
+        say(`Erreur : ${e.message}`);
+        console.warn('[GM] map generation failed:', e);
+    }
+    renderMapTab();
+}
+
+// ── Atelier (views/aria-atelier.html): the map editor, in its own window. It holds no
+// session: over a BroadcastChannel of this origin it asks this panel for a map of the open
+// campaign, and hands back what to store — a drawn board (its picture and its source; the
+// geometry is computed here from the checked source) or walls traced over the map's own
+// picture — which this panel uploads like any import. Every message names the campaign;
+// after the first answer the Atelier talks to that GM tab only (`tab`), so a second tab
+// of the same campaign stays out of it.
+const ATELIER_TAB = Math.random().toString(36).slice(2, 12);
+let atelierChannel = null;
+
+function openAtelier() {
+    const m = _activeMap();
+    if (!m) return;
+    window.open(`aria-atelier.html?camp=${encodeURIComponent(currentCampaignId)}&map=${encodeURIComponent(m.id)}`, 'aria-atelier');
+}
+
+function initAtelierBridge() {
+    if (atelierChannel || typeof BroadcastChannel === 'undefined') return;
+    atelierChannel = new BroadcastChannel('aria-atelier');
+    atelierChannel.onmessage = e => _atelierMessage(e.data).catch(err => console.warn('[GM] atelier:', err));
+}
+
+async function _atelierMessage(d) {
+    if (!d || typeof d !== 'object' || !currentCampaignId || d.camp !== currentCampaignId || typeof d.from !== 'string') return;
+    const reply = o => atelierChannel.postMessage({ ...o, camp: currentCampaignId, tab: ATELIER_TAB, to: d.from });
+    if (d.t === 'hello') {
+        reply({ t: 'here', campaign: getCampaigns().find(c => c.id === currentCampaignId)?.name || '', maps: gmMaps.map(m => ({ id: m.id, name: m.name })) });
+        return;
+    }
+    if (d.tab !== ATELIER_TAB) return;
+    if (d.t === 'open') reply(await _atelierMapData(String(d.map ?? '')));
+    else if (d.t === 'new') {
+        const m = { id: uid(), name: 'Carte ' + (gmMaps.length + 1), imageUrl: '', imagePath: '', sourceUrl: '',
+                    pois: [], positions: {}, kind: 'monde', size: null, grid: null, fog: { base: 'dark', ops: [] } };
+        gmMaps.push(m);
+        if (!activeMapId) activeMapId = m.id;
+        saveMaps();
+        renderMapTab();
+        reply(await _atelierMapData(m.id));
+    } else if (d.t === 'save') {
+        const m = gmMaps.find(x => x.id === d.map);
+        if (!m) { reply({ t: 'saved', ok: false, msg: 'Carte introuvable : supprimée entre-temps ?' }); return; }
+        const status = _mapStatus();
+        const say = t => { status(t); if (t) reply({ t: 'progress', msg: t }); };
+        try {
+            if (d.kind === 'board') {
+                if (!(d.raw instanceof Blob)) throw new Error('image du plan manquante');
+                const board = boardFromJSON(d.board);
+                const px = Math.max(8, Math.min(200, Math.round(+d.px) || 0));
+                await _applyBoard(m, { raw: new File([d.raw], `atelier-${m.id.slice(0, 8)}.webp`, { type: d.raw.type || 'image/webp' }),
+                    max: BOARD_MAX_PX, geometry: boardGeometry(board, px), board: boardToJSON(board), gen: m.grid?.geo?.gen ?? null, keepFog: true }, say);
+            } else if (d.kind === 'trace') await _applyTrace(m, d.geometry, say);
+            else throw new Error('demande inconnue');
+            reply({ t: 'saved', ok: true, map: await _atelierMapData(m.id) });
+        } catch (e) {
+            say('');
+            reply({ t: 'saved', ok: false, msg: e.message });
+            console.warn('[GM] atelier save failed:', e);
+        }
+    }
+}
+
+// What the Atelier needs to reopen a map: its picture and size, and the source it was
+// made from — the Atelier's board file, else the generator's recipe (redone there), else
+// the stored walls to retouch over the picture.
+async function _atelierMapData(id) {
+    const m = gmMaps.find(x => x.id === id);
+    if (!m) return { t: 'map', missing: true };
+    const geo = m.grid?.geo || null;
+    const get = path => fetch(_mapFileUrl(path, geo.v)).then(r => r.ok ? r.json() : null).catch(() => null);
+    const board = geo?.board ? await get(mapBoardPath(m.id)) : null;
+    const geometry = geo && !geo.board && !geo.gen ? await get(mapGeometryPath(m.id)) : null;
+    return { t: 'map', map: { id: m.id, name: m.name, kind: m.kind || 'monde', imageUrl: m.imageUrl || '', size: m.size || null,
+        grid: m.grid ? { cell: m.grid.cell, ox: m.grid.ox, oy: m.grid.oy } : null,
+        gen: geo?.gen || null, board, geometry } };
+}
+
+// Walls, doors and lights traced in the Atelier over the map's own picture (image pixels),
+// checked and stored as its geometry; the map becomes tactical if it was not.
+async function _applyTrace(m, raw, say) {
+    if (!m.imageUrl) throw new Error('la carte n’a pas d’image');
+    if (!m.size) m.size = await _imageSize(m.imageUrl).catch(() => null);
+    if (!m.size) throw new Error('taille de l’image illisible');
+    const { w, h } = m.size;
+    const pt = p => Array.isArray(p) && Number.isFinite(+p[0]) && Number.isFinite(+p[1])
+        ? [Math.min(w, Math.max(0, Math.round(+p[0] * 10) / 10)), Math.min(h, Math.max(0, Math.round(+p[1] * 10) / 10))] : null;
+    const list = (a, max) => (Array.isArray(a) ? a : []).slice(0, max);
+    const walls = list(raw?.walls, MAPGEO_MAX_LINES).map(l => list(l, 4000).map(pt).filter(Boolean)).filter(l => l.length >= 2);
+    const seeThrough = list(raw?.seeThrough, MAPGEO_MAX_LINES).map(l => list(l, 4000).map(pt).filter(Boolean)).filter(l => l.length >= 2);
+    const doors = list(raw?.doors, 2000).map(d => ({ a: pt(d?.a), b: pt(d?.b), closed: d?.closed !== false })).filter(d => d.a && d.b);
+    const lights = list(raw?.lights, BOARD_MAX_LIGHTS).filter(l => l && Number.isFinite(+l.x) && Number.isFinite(+l.y) && +l.r > 0)
+        .map(l => ({ x: Math.min(w, Math.max(0, +l.x)), y: Math.min(h, Math.max(0, +l.y)), r: Math.min(1e5, +l.r),
+                     color: /^#[0-9a-f]{6}$/i.test(l.color) ? l.color : '#ffd9a0', intensity: Math.min(1, Math.max(.1, +l.intensity || 1)) }));
+    if (m.id === activeMapId) { zoneEditPoiId = null; zoneDraft = []; mapTool = null; mapPlaceMenu = null; calibPts = []; }
+    if (m.kind !== 'tactique') {
+        const from = mapVB(m);
+        m.kind = 'tactique';
+        _rescaleMap(m, from, mapVB(m));
+    }
+    if (!m.grid) m.grid = { cell: Math.round(Math.max(w, h) / 30), ox: 0, oy: 0, unit: 'm', per: 1.5, snap: true, show: true };
+    if (!walls.length && !seeThrough.length && !doors.length && !lights.length) _dropMapSources(m);
+    else {
+        say('Envoi des murs…');
+        const geo = { size: { w, h }, grid: { cell: m.grid.cell, ox: m.grid.ox, oy: m.grid.oy }, walls, seeThrough, doors, lights };
+        const flip = await _remapDoors(m, geo);
+        await _putMapGeometry(m.id, geo);
+        if (m.grid.light) m.grid.light.flip = flip;
+        if (m.grid.geo?.board) deleteFileFromStorage(mapBoardPath(m.id));
+        m.grid.geo = { v: Date.now(), walls: walls.length, doors: doors.length, lights: lights.length, traced: 1 };
+    }
+    saveMaps();
+    renderMapTab();
+    say(`✓ Tracé enregistré : ${walls.length} mur(s), ${doors.length} porte(s), ${lights.length} lumière(s).`);
+    setTimeout(() => say(''), 4000);
 }
 
 // Natural size of a picture, SVG included (its intrinsic size, as the browser lays it out).
@@ -3707,7 +4205,8 @@ function mapSetSource(v) {
 async function deleteMap(id) {
     const m = gmMaps.find(x => x.id === id); if (!m) return;
     if (!confirm(`Supprimer la carte « ${m.name} » et ses ${m.pois.length} point(s) d'intérêt ?`)) return;
-    if (m.imagePath) await deleteFileFromStorage(m.imagePath);
+    await deleteMapImage(m.imagePath);
+    _dropMapSources(m);
     sbDelete(ENT.map.table, 'id=eq.' + encodeURIComponent(id));
     gmMaps = gmMaps.filter(x => x.id !== id);
     if (activeMapId === id) activeMapId = gmMaps[0] ? gmMaps[0].id : null;
@@ -4094,6 +4593,8 @@ function renderMapTab() {
     _renderGroupBar('map');
     renderMapToolbar();
     renderMapGridBar();
+    if (mapGenPanel && !_activeMap()) mapGenPanel = null;
+    renderMapGenPanel();
     renderMapQueue();
     renderMapStage();
 }
@@ -4123,6 +4624,59 @@ function fogAll(base) {
     saveMaps(); renderMapTab();
 }
 
+// ── Dynamic lighting (phase 5) ───────────────────────────────────────────────
+// m.grid.light = { mode: 'jour' | 'nuit', cells, flip: [door index] }, on a map whose walls
+// are stored (m.grid.geo). It lives in `grid` (jsonb, no new column); mapGrid() leaves it
+// out and _mapLightState() publishes it with the geometry file's address. A new board
+// replaces the whole grid; a retouch keeps the lighting, its doors found again (_remapDoors()).
+const LIGHT_CELLS = [2, 4, 6, 9, 12];   // a token's own light by night, in cells
+function _mapLightState(m) {
+    const l = m?.grid?.light, g = mapGrid(m);
+    if (!l || !g || !m.grid.geo || (l.mode !== 'jour' && l.mode !== 'nuit')) return null;
+    return { mode: l.mode, vision: Math.round(g.cell * (+l.cells || 6)), flip: (l.flip || []).slice(0, LIGHT_MAX_DOORS), ex: +l.ex || 0,
+             url: `${SUPABASE_URL}/storage/v1/object/public/campaign-files/${mapGeometryPath(m.id)}`, v: m.grid.geo.v };
+}
+// Off → day → night → off.
+function mapCycleLight() {
+    const m = _activeMap(); if (!m?.grid?.geo) return;
+    const l = m.grid.light;
+    if (!l) m.grid.light = { mode: 'jour', cells: 6, flip: [] };
+    else if (l.mode === 'jour') l.mode = 'nuit';
+    else delete m.grid.light;
+    saveMaps(); renderMapTab();
+}
+function mapCycleVision() {
+    const l = _activeMap()?.grid?.light; if (!l) return;
+    l.cells = LIGHT_CELLS[(LIGHT_CELLS.indexOf(+l.cells) + 1) % LIGHT_CELLS.length];
+    saveMaps(); renderMapTab();
+}
+// « Oublier »: every memory of this map starts afresh (players, overlay, this panel).
+function mapForgetExplore() {
+    const l = _activeMap()?.grid?.light; if (!l) return;
+    if (!confirm('Oublier l’exploration ? Chacun ne verra plus que ce que ses personnages voient maintenant.')) return;
+    l.ex = (+l.ex || 0) + 1;
+    saveMaps(); renderMapTab();
+}
+function mapToggleDoor(i) {
+    const l = _activeMap()?.grid?.light; if (!l) return;
+    const f = new Set(l.flip || []);
+    f.has(i) ? f.delete(i) : f.add(i);
+    l.flip = [...f];
+    saveMaps(); renderMapTab();
+}
+// A handle at the middle of each door, the GM's view only: filled when closed, dashed when
+// open. A secret door is drawn too — the GM knows it.
+function _mapDoorHandles(geo, flip, vb) {
+    const f = new Set(flip);
+    return el('div', { className: 'map-doors' }, geo.doors.flatMap((d, i) => {
+        if (!d) return [];
+        const open = d.closed === f.has(i), [ax, ay, bx, by] = d.seg;
+        return [el('button', { className: 'map-door' + (open ? ' open' : ''), title: open ? 'Porte ouverte · cliquez pour fermer' : 'Porte fermée · cliquez pour ouvrir',
+            style: { left: (ax + bx) / 2 / vb.w * 100 + '%', top: (ay + by) / 2 / vb.h * 100 + '%' },
+            onpointerdown: e => e.stopPropagation(), onclick: e => { e.stopPropagation(); mapToggleDoor(i); } })];
+    }));
+}
+
 // The vertical toolbar at the left edge of the map (vue de jeu spec, step 5). Tokens,
 // moves and the ruler only mean something on a tactical map; ping works on both.
 function _gmMapTools(m) {
@@ -4132,6 +4686,7 @@ function _gmMapTools(m) {
         onclick: () => setMapTool(mapTool === tool && tool ? null : tool) },
         el('b', { textContent: glyph }), el('span', { textContent: label }));
     const anyDead = tac && (m.tokens || []).some(t => monsters.find(x => x.id === t.ref)?.pv <= 0);
+    const light = tac && m.grid?.geo ? m.grid.light : null;
     const validation = (m.moves || 'libre') === 'validation';
     return [
         btn(null, '↖', 'Sélection', 'Sélectionner, déplacer (Échap)'),
@@ -4160,6 +4715,22 @@ function _gmMapTools(m) {
             el('b', { textContent: '◯' }), el('span', { textContent: 'Tout voir' })),
         tac && el('button', { className: 'map-side-btn', title: 'Tout cacher', onclick: () => fogAll('dark') },
             el('b', { textContent: '◼' }), el('span', { textContent: 'Tout noir' })),
+        // Dynamic lighting: only on a map whose walls are known (generated or imported).
+        tac && el('span', { className: 'map-side-sep' }),
+        tac && el('button', { className: 'map-side-btn' + (light ? ' on' : ''), disabled: !m.grid?.geo,
+            title: !m.grid?.geo ? 'Éclairage dynamique : il faut les murs de la carte — générez-la ou importez un fichier UVTT'
+                 : !light ? 'Éclairage éteint. Cliquez : de jour, chacun voit jusqu’aux murs.'
+                 : light.mode === 'jour' ? 'De jour : chacun voit jusqu’aux murs. Cliquez pour la nuit.'
+                 : 'De nuit : chacun voit à la portée de sa lumière et dans les lumières de la carte. Cliquez pour éteindre.',
+            onclick: mapCycleLight },
+            el('b', { textContent: !light ? '◌' : light.mode === 'jour' ? '☼' : '☾' }),
+            el('span', { textContent: !light ? 'Éclairage' : light.mode === 'jour' ? 'Jour' : 'Nuit' })),
+        light?.mode === 'nuit' && el('button', { className: 'map-side-btn', onclick: mapCycleVision,
+            title: `Lumière d’un personnage : ${light.cells || 6} cases. Cliquez pour changer.` },
+            el('b', { textContent: String(light.cells || 6) }), el('span', { textContent: 'Vision' })),
+        light && el('button', { className: 'map-side-btn', onclick: mapForgetExplore,
+            title: 'Ce qui a été vu reste visible, assombri. Cliquez pour l’oublier : chacun repart de ce qu’il voit maintenant.' },
+            el('b', { textContent: '↺' }), el('span', { textContent: 'Oublier' })),
     ].filter(Boolean);
 }
 
@@ -4216,6 +4787,12 @@ function renderMapToolbar() {
     fill(tools,
         el('button', { className: 'map-chip', textContent: m.imageUrl ? 'Remplacer l’image' : 'Importer une image',
             onclick: () => document.getElementById('map-image-input').click() }),
+        el('button', { className: 'map-chip', textContent: 'Importer un plan',
+            title: 'Universal VTT (.dd2vtt, .uvtt — Dungeondraft, DungeonFog…) ou JSON de One Page Dungeon (Watabou) : image, grille, murs, portes',
+            onclick: () => document.getElementById('map-plan-input').click() }),
+        el('button', { className: 'map-chip', textContent: m.grid?.geo || m.imageUrl ? 'Retoucher dans l’Atelier' : 'Dessiner dans l’Atelier',
+            title: 'L’éditeur de cartes, dans une autre fenêtre : sols, eau, bâtiments, portes, mobilier, lumières — ou murs tracés sur l’image',
+            onclick: openAtelier }),
         m.imageUrl && el('span', { className: 'map-seg' },
             el('button', { className: 'map-chip' + ((m.kind || 'monde') === 'monde' ? ' on' : ''), textContent: 'Monde',
                 title: 'Carte de lieux, en pourcentages', onclick: () => mapSetKind('monde') }),
@@ -4230,6 +4807,11 @@ function renderMapToolbar() {
         zoneEditPoiId && el('button', { className: 'map-chip', textContent: 'Annuler', onclick: cancelZoneEdit }),
         el('span', { className: 'map-tools-sep' }),
         el('span', { className: 'map-gen-label', textContent: 'Générer' }),
+        Object.entries(MAPGEN_TYPES).map(([type, label]) => el('button', {
+            className: 'map-chip' + (mapGenPanel?.type === type ? ' on' : ''), textContent: label,
+            title: type === 'village' || type === 'ville' ? `${label} généré ici : plateau avec grille et murs, ou vue d’ensemble`
+                : `Plan de ${label.toLowerCase()} généré ici, avec grille et murs`,
+            onclick: () => openMapGenPanel(type) })),
         MAP_GENERATORS.map(g => el('button', { className: 'map-chip ghost', textContent: g.label,
             onclick: () => openMapGenerator(g) })),
         m.sourceUrl && el('button', { className: 'map-chip ghost', textContent: 'Rouvrir la source',
@@ -4288,14 +4870,22 @@ function renderMapStage() {
     // The card must not lie either: in table view it only opens for a POI the table sees.
     const sel = list.find(p => p.id === mapSelectedPoiId) || null;
     const fog = mapFog(m);
+    // Lighting: what the whole table sees (every player's token). The GM sees through it in
+    // edit view; « Vue table » shows it as the overlay does.
+    const lightGeo = lightGeometry(mapLight(st), renderMapTab);
+    const light = lightView(st, lightGeo, null);
+    const explored = exploreMemory(st, light, null);
     const toks = m.kind === 'tactique' ? (m.tokens || [])
         .map(t => ({ t, info: _mapTokenInfo(t) }))
-        .filter(({ t, info }) => info && !(mapTableView && (t.hidden || (fog && !fogVisible(fog, t.x, t.y))))) : [];
+        .filter(({ t, info }) => info && !(mapTableView && (t.hidden || (fog && !fogVisible(fog, t.x, t.y))
+                                                            || (light && !lightSees(light, t.x, t.y))))) : [];
     const selTok = toks.find(({ t }) => t.id === mapSelectedTokenId)?.t || null;
     const vb = mapVB(m), grid = mapGrid(m);
     mapView(stage, {
         // The GM sees through the fog; « Vue table » shows it as the table does.
         fog, fogSee: !mapTableView,
+        light, lightSee: !mapTableView, explored,
+        lightWalls: light && lightGeo && !mapTableView ? lightBlockers(lightGeo, mapLight(st).flip) : null,
         onRect: (a, b) => fogAddOp([[a.x, a.y], [b.x, a.y], [b.x, b.y], [a.x, b.y]]),
         imageUrl: m.imageUrl, alt: m.name, vb, grid,
         title: m.name,
@@ -4317,6 +4907,7 @@ function renderMapStage() {
         extra: zoneEditPoiId || mapTool === 'fog-poly' ? [_mapZoneLayer([{ id: 'draft', zone: zoneDraft }], [], vb), _zoneEditLayer()]
              : mapTool === 'calib' ? [el('div', { className: 'map-zone-edit' }, calibPts.map(p => el('div', {
                    className: 'zone-vertex first', style: { left: p.x / vb.w * 100 + '%', top: p.y / vb.h * 100 + '%' } })))]
+             : light && lightGeo && !mapTableView ? [_mapDoorHandles(lightGeo, mapLight(st).flip, vb)]
              : [],
         pins: list.map(p => ({
             id: p.id, x: p.x, y: p.y, name: p.name,
@@ -4417,6 +5008,8 @@ function buildMapState() {
         // removed here — visibleTokens() does it on every receiver, with one exception the
         // GM cannot apply in a single shared state: each player always sees their own.
         fogMask: mapFog(m),
+        // Dynamic lighting: settings and the geometry file's address (lightView() on each side).
+        light: m.kind === 'tactique' ? _mapLightState(m) : null,
         tokens: m.kind !== 'tactique' ? [] : (m.tokens || []).filter(t => !t.hidden).flatMap(t => {
             const info = _mapTokenInfo(t);
             return info ? [{ id: t.id, x: Math.round(t.x * 10) / 10, y: Math.round(t.y * 10) / 10, size: t.size || 1,
