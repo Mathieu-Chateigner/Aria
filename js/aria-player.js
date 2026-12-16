@@ -828,17 +828,14 @@ function applyTabVisibility() {
     if (btnFiles) btnFiles.style.display = playerFiles.length > 0 ? '' : 'none';
     const btnMap = document.getElementById('tab-btn-map');
     if (btnMap) btnMap.style.display = (mapState && mapState.imageUrl) ? '' : 'none';
-    // If the currently active tab was just hidden, fall back to Compétences
-    if (!playerTabs.cards && document.getElementById('tab-cards').classList.contains('active')) {
-        switchTab('tab-skills', document.querySelector('.tab-btn'));
-    }
-    if (!playerTabs.alchemy && document.getElementById('tab-alchemy').classList.contains('active')) {
-        switchTab('tab-skills', document.querySelector('.tab-btn'));
-    }
-    if (!playerFiles.length && document.getElementById('tab-files')?.classList.contains('active')) {
-        switchTab('tab-skills', document.querySelector('.tab-btn'));
-    }
-    if (!(mapState && mapState.imageUrl) && document.getElementById('tab-map')?.classList.contains('active')) {
+    // If the only pane on screen was just hidden, fall back to Compétences. In a split,
+    // renderTabLayout below drops it and keeps it in the saved layout for its return
+    // (switchTab would have replaced the focused pane, which may be another one).
+    const shownAlone = id => document.getElementById(id)?.classList.contains('active') && (drawerMode() || openPanes.length === 1);
+    if ((!playerTabs.cards && shownAlone('tab-cards'))
+        || (!playerTabs.alchemy && shownAlone('tab-alchemy'))
+        || (!playerFiles.length && shownAlone('tab-files'))
+        || (!(mapState && mapState.imageUrl) && shownAlone('tab-map'))) {
         switchTab('tab-skills', document.querySelector('.tab-btn'));
     }
     renderInventoryEditor();
@@ -865,6 +862,7 @@ function updateCamerasTabVisibility() {
     if (!btn) return;
     camLog('[VDO] Caméras tab', hasAny ? 'SHOWN' : 'HIDDEN (no vdoRoom)', '| pane open:', openPanes.includes('tab-cameras'));
     btn.style.display = hasAny ? '' : 'none';
+    if (hasAny && splitHeld('tab-cameras')) renderTabLayout();   // back to its place in the saved split
     if (!hasAny && openPanes.includes('tab-cameras')) {
         if (openPanes.length === 1) switchTab('tab-skills');
         else renderTabLayout(); // prunes the now-hidden cameras pane

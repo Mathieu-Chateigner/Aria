@@ -2795,6 +2795,7 @@ function initSplitState() {
     openPanes = [ARIA.defaultPane];
     paneWeights = [100];
     focusIdx = 0;
+    _splitHeld = []; _splitFallback = null;
     try {
         const sl = JSON.parse(localStorage.getItem(ARIA.splitKey) || 'null');
         if (sl && Array.isArray(sl.panes) && sl.panes.length) {
@@ -2805,8 +2806,34 @@ function initSplitState() {
     } catch (_) {}
 }
 
+// Panes of the saved layout whose tab is not on the page yet — Carte before the GM shows
+// a map, Caméras before the room is known, Documents before a grant: [{ id, share, at }],
+// share = its fraction of the whole row when it left (the others are renormalized).
+// They stay in the saved layout and come back at their place when their tab appears,
+// instead of the load trimming them out of it. A pane closed by the user is not held.
+let _splitHeld = [];
+// The pane shown only because every saved pane was held (null otherwise): it gives way
+// to the held ones when they appear, and is never saved in their place.
+let _splitFallback = null;
+function splitHeld(id) { return _splitHeld.some(h => h.id === id); }
+
+// Put held panes back into (panes, weights) at their place and share of the row.
+function _splitMerge(panes, weights, held) {
+    const sum = weights.reduce((a, b) => a + b, 0) || 100;
+    const rest = Math.max(0.05, 1 - held.reduce((a, h) => a + h.share, 0));
+    for (const h of [...held].sort((a, b) => a.at - b.at)) {
+        if (panes.includes(h.id)) continue;
+        const at = Math.min(h.at, panes.length);
+        panes.splice(at, 0, h.id); weights.splice(at, 0, panes.length > 1 ? h.share * sum / rest : 100);
+    }
+}
+
 function _persistSplit() {
-    localStorage.setItem(ARIA.splitKey, JSON.stringify({ panes: openPanes, weights: paneWeights.map(w => Math.round(w * 100) / 100) }));
+    let panes = openPanes.slice(), weights = paneWeights.slice();
+    if (_splitFallback && panes.length === 1 && panes[0] === _splitFallback && _splitHeld.length) { panes = []; weights = []; }
+    _splitMerge(panes, weights, _splitHeld);
+    if (!panes.length) return;
+    localStorage.setItem(ARIA.splitKey, JSON.stringify({ panes, weights: weights.map(w => Math.round(w * 100) / 100) }));
 }
 
 function _normWeights() {
@@ -2817,6 +2844,7 @@ function _normWeights() {
 // Back to a single default pane (character/campaign switch).
 function resetSplitState() {
     openPanes = [ARIA.defaultPane]; paneWeights = [100]; focusIdx = 0; drawerPane = null;
+    _splitHeld = []; _splitFallback = null;
 }
 
 // Click on a tab button: classic tab switch — but only in single-pane mode.
@@ -2851,10 +2879,25 @@ function switchTab(id, _btn) {
 // placement. Each panel's renderTabLayout calls this, then does its own work.
 function applyTabLayout() {
     if (drawerMode()) return applyDrawerLayout();
-    // Drop panes whose tab was hidden (conditional tabs set display:none on the button).
+    const tabOn = id => { const b = document.querySelector(`.tab-btn[data-tab="${id}"]`); return !!b && b.style.display !== 'none'; };
+    // Held panes whose tab is back return at their place (the fallback pane gives way).
+    const back = _splitHeld.filter(h => tabOn(h.id) && !isPoppedOut(h.id) && document.getElementById(h.id));
+    if (back.length) {
+        if (_splitFallback && openPanes.length === 1 && openPanes[0] === _splitFallback) { openPanes = []; paneWeights = []; focusIdx = 0; }
+        _splitFallback = null;
+        _splitHeld = _splitHeld.filter(h => !back.includes(h));
+        const focused = openPanes[focusIdx];
+        _splitMerge(openPanes, paneWeights, back);
+        focusIdx = Math.max(0, openPanes.indexOf(focused));
+    }
+    // Drop panes whose tab was hidden (conditional tabs set display:none on the button);
+    // those stay in the saved layout (_splitHeld). A popped-out pane is just dropped.
+    const rowSum = paneWeights.reduce((a, b) => a + b, 0) || 1;
     for (let i = openPanes.length - 1; i >= 0; i--) {
-        const btn = document.querySelector(`.tab-btn[data-tab="${openPanes[i]}"]`);
-        if (!btn || btn.style.display === 'none' || isPoppedOut(openPanes[i]) || !document.getElementById(openPanes[i])) {
+        const id = openPanes[i];
+        const popped = isPoppedOut(id) || !document.getElementById(id);
+        if (popped || !tabOn(id)) {
+            if (!popped && !splitHeld(id)) _splitHeld.push({ id, share: paneWeights[i] / rowSum, at: i });
             openPanes.splice(i, 1); paneWeights.splice(i, 1);
             if (focusIdx > i) focusIdx--;
         }
@@ -2865,6 +2908,7 @@ function applyTabLayout() {
             && document.querySelector(`.tab-btn[data-tab="${id}"]`)?.style.display !== 'none';
         const first = [ARIA.defaultPane, ...[...document.querySelectorAll('.tab-btn')].map(b => b.dataset.tab)].find(here);
         openPanes = first ? [first] : []; paneWeights = first ? [100] : [];
+        _splitFallback = _splitHeld.length ? first : null;
     }
     if (focusIdx >= openPanes.length) focusIdx = openPanes.length - 1;
     _normWeights();
