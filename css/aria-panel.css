@@ -95,6 +95,20 @@ body::after {
     background: var(--accent-soft);
     border-top-color: var(--gold);
 }
+/* Swap: a header clicked once waits for another pane (swapPanes in aria-shared.js). */
+.content.split-mode > .split-pane-hdr.swap-pick {
+    background: var(--accent-soft);
+    border-top-color: var(--gold-light);
+    outline: 1.5px dashed var(--gold);
+    outline-offset: -4px;
+}
+.content.swap-picking > .split-pane-hdr:not(.swap-pick),
+.content.swap-picking > .tab-content.active:not(.swap-src) { cursor: pointer; }
+.content.swap-picking > .split-pane-hdr:not(.swap-pick):hover,
+.content.swap-picking > .tab-content.active:not(.swap-src):hover {
+    outline: 1.5px dashed var(--gold);
+    outline-offset: -4px;
+}
 .sph-grip { color: var(--dim); font-size: 11px; letter-spacing: -2px; flex-shrink: 0; }
 .sph-label {
     font-family: 'Archivo', sans-serif;
@@ -239,6 +253,53 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
     text-transform: none;
 }
 .notes-add-btn:hover { background: rgba(var(--accent-rgb), 0.12); }
+/* Pop-out windows (popOutPane in aria-shared.js): the ⧉ controls, the popup shell,
+   and the tab/rail button of a pane that is away in its own window. */
+.tabs-pop, .sph-pop {
+    background: none; border: 1px solid transparent; border-radius: 3px; cursor: pointer;
+    color: var(--dim); font-size: 13px; line-height: 1; padding: 0; flex-shrink: 0;
+    width: 24px; height: 24px; display: inline-flex; align-items: center; justify-content: center;
+}
+.tabs-pop { margin-left: auto; align-self: center; }
+.tabs-pop:hover, .sph-pop:hover { color: var(--gold-light); border-color: var(--line2); }
+.pop-ctl { display: none; }
+body.ui-play .pop-ctl {
+    display: none; align-items: center; justify-content: center; padding: 0;
+    grid-row: 1 / -1; align-self: start; position: relative; z-index: 9;
+    width: 22px; height: 22px; margin-top: 6px; border-radius: 50%;
+    border: 1px solid var(--line2); background: var(--raise); color: var(--dim);
+    font-size: 12px; line-height: 1; cursor: pointer;
+}
+body.ui-play .pop-ctl:hover { color: var(--gold); border-color: var(--gold); }
+body.ui-play .content.drawer-open ~ .pop-drawer { display: flex; grid-column: 2; justify-self: start; margin-left: calc(var(--drawer-w, 460px) - 11px); }
+body.ui-play .content.has-stage ~ .pop-stage { display: flex; grid-column: 2; justify-self: end; margin-right: 18px; }
+body.ui-play .content.has-side ~ .pop-side { display: flex; grid-column: 3; grid-row: 1; justify-self: end; margin-right: 6px; }
+body.ui-play .pop-thread { display: flex; grid-column: 3; justify-self: end; margin-right: 6px; }
+body.ui-play .content.has-side ~ .pop-thread { grid-row: 2; }
+body.ui-play .main.side-folded > .pop-thread,
+body.ui-play .main.side-popped > .pop-thread,
+body.ui-play .content.drawer-open:has(> #tab-cameras.side-pane) ~ .pop-thread { display: none; }
+body.ui-play .main.side-popped:not(:has(> .content.has-side)) { grid-template-columns: 60px minmax(0, 1fr) 0; }
+body.ui-play .main.side-popped > .play-fold { display: none; }
+body.pop-body { margin: 0; height: 100vh; overflow: hidden; background: var(--bg); }
+.pop-shell { height: 100%; display: flex; flex-direction: column; }
+.pop-bar {
+    display: flex; align-items: center; gap: 10px; flex-shrink: 0; height: 30px; padding: 0 10px;
+    background: var(--field2); border-bottom: 1px solid var(--line);
+}
+.pop-bar-label { flex: 1; font-size: 11px; font-weight: 600; letter-spacing: .13em; text-transform: uppercase; color: var(--gold-light); }
+.pop-home {
+    background: none; border: 1px solid var(--line2); border-radius: 3px; cursor: pointer;
+    color: var(--dim); font-size: 11px; padding: 3px 9px;
+}
+.pop-home:hover { color: var(--gold-light); border-color: var(--gold); }
+.pop-shell > .popped { display: block; flex: 1; min-height: 0; overflow-y: auto; margin: 0; width: auto; max-width: none; }
+.pop-shell > .map-tab.popped { display: flex; }
+.pop-shell > .play-side.popped { display: flex; flex-direction: column; }
+.pop-shell > #tab-notes.popped,
+.pop-shell > #tab-gm-notes.popped,
+.pop-shell > #tab-free.popped { padding: 0; }
+.tab-btn.popped { opacity: .5; font-style: italic; }
 .notes-list { flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 4px; }
 /* One notes widget for both panels — the two copies had drifted (GM padding 7px vs
    player 9px, and two different ways of marking the active row). */
@@ -308,6 +369,7 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
     min-width: 0;
 }
 .notes-head { display: flex; align-items: flex-start; gap: 12px; }
+.notes-head .notes-name-input { min-width: 0; }
 .notes-share {
     flex-shrink: 0; margin-top: 4px; padding: 5px 10px; border-radius: 3px; cursor: pointer;
     background: none; border: 1px solid var(--line); color: var(--dim);
@@ -359,7 +421,7 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
 .notes-area:empty::before { content: attr(data-placeholder); color: var(--dim); opacity: 0.45; font-style: italic; }
 .notes-area ul { margin: 0; padding-left: 1.4em; }
 .notes-area b { color: var(--text); }
-.notes-tools { display: flex; gap: 4px; margin-bottom: 8px; }
+.notes-tools { display: flex; flex-wrap: wrap; gap: 4px; margin-bottom: 8px; }
 .notes-tools button { background: none; border: 1px solid var(--line); color: var(--dim); border-radius: 4px; min-width: 28px; height: 24px; cursor: pointer; font-size: 13px; }
 .notes-tools button:hover { color: var(--gold); border-color: var(--gold); }
 .notes-area:focus { border-color: var(--gold); }
@@ -965,7 +1027,7 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
    the shared stashes (Coffres) on both panels. ── */
 .inv-row {
     display: grid;
-    grid-template-columns: 1fr 120px 28px;
+    grid-template-columns: minmax(0, 1fr) 120px 28px;
     gap: 12px;
     align-items: center;
     padding: 10px 15px;
@@ -973,6 +1035,8 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
 }
 .inv-row:last-child { border-bottom: none; }
 .inv-name-input {
+    min-width: 0;
+    width: 100%;
     background: none;
     border: none;
     color: var(--text);
@@ -1019,12 +1083,16 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
 /* Money — one box per denomination, label + (− value +), value editable */
 .inv-money-grid { display: flex; gap: 12px; margin-bottom: 20px; flex-wrap: wrap; }
 .money-box {
-    flex: 1;
-    min-width: 150px;
+    /* As wide as label + (− value +) need, then grow: a narrow pane moves a box to the next
+       row instead of squeezing it (a fixed 150 px minimum pushed the + out of the box). In a
+       pane narrower than one box, the stepper drops under the label. */
+    flex: 1 1 auto;
+    min-width: 0;
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     justify-content: space-between;
-    gap: 10px;
+    gap: 6px 10px;
     background: var(--panel);
     border: 1px solid var(--line);
     border-radius: 3px;
@@ -1042,9 +1110,11 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
     gap: 5px;
 }
 .money-box-dot { font-size: 11px; }
-.money-box-ctrl { display: flex; align-items: center; gap: 8px; }
+.money-box-ctrl { display: flex; align-items: center; gap: 8px; flex-shrink: 0; margin-left: auto; }
 .money-box-input {
-    width: 48px;
+    field-sizing: content;   /* grows with the number: 1200 was clipped at 48 px */
+    min-width: 48px;
+    max-width: 120px;
     background: none;
     border: none;
     text-align: center;
@@ -1058,14 +1128,14 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
 
 /* Shared stashes (Coffres) */
 .stash-card { border: 1px solid var(--line); border-radius: 4px; padding: 12px 14px; margin-bottom: 14px; background: var(--panel); }
-.stash-card .money-box { background: var(--bg); padding: 8px 12px; min-width: 130px; }
+.stash-card .money-box { background: var(--bg); padding: 8px 12px; }
 .stash-card .inv-money-grid { margin-bottom: 8px; }
 .stash-card .inv-row { padding: 6px 4px; }
 .stash-head { display: flex; align-items: center; gap: 10px; margin-bottom: 10px; }
 .stash-name { font-family: 'Cormorant Garamond', serif; font-size: 20px; font-style: italic; color: var(--warm); flex: 1; }
-.stash-name-input { flex: 1; font-family: 'Cormorant Garamond', serif; font-size: 20px; font-style: italic; }
+.stash-name-input { flex: 1; min-width: 0; font-family: 'Cormorant Garamond', serif; font-size: 20px; font-style: italic; }
 .stash-vis { font-size: 12px; color: var(--dim); display: flex; align-items: center; gap: 5px; white-space: nowrap; }
-.stash-add { display: grid; grid-template-columns: 1fr auto; gap: 10px; align-items: center; padding: 6px 4px 0; }
+.stash-add { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 10px; align-items: center; padding: 6px 4px 0; }
 .stash-add-btn {
     font-family: 'Archivo', sans-serif; font-size: 12px; font-weight: 600; letter-spacing: .1em; text-transform: uppercase;
     background: none; border: none; color: var(--gold); padding: 8px 12px; border-radius: 3px; cursor: pointer; white-space: nowrap;
@@ -1075,7 +1145,41 @@ body.dock-dragging .tab-btn, body.dock-dragging .split-pane-hdr { cursor: grabbi
 /* Moving between one's inventory and a Coffre: « Déposer » / « Prendre » sit beside ✕. */
 .inv-row-acts { display: flex; align-items: center; justify-content: flex-end; gap: 6px; }
 .inv-has-move .inv-list-hdr, .inv-has-move #inv-editor-list .inv-row,
-.stash-card.has-take .inv-row { grid-template-columns: 1fr 120px 118px; }
+.stash-card.has-take .inv-row { grid-template-columns: minmax(0, 1fr) 120px 118px; }
+
+/* Every pane is a width container, so narrow layouts follow the pane — a drawer, a split
+   column, a pop-out window — and not the screen. No pane holds a fixed-position element
+   (modals live on <body>, carried by carryTo), which this containment would trap. */
+.tab-content { container-type: inline-size; }
+/* Narrow pane: the item rows put − qty + and the row actions under the name. */
+@container (max-width: 400px) {
+    .inv-row, .inv-has-move .inv-list-hdr, .inv-has-move #inv-editor-list .inv-row,
+    .stash-card.has-take .inv-row { grid-template-columns: minmax(0, 1fr) auto; row-gap: 4px; }
+    .inv-row > :first-child { grid-column: 1 / -1; }
+    .inv-list-hdr { display: none; }
+    .stash-head { flex-wrap: wrap; }
+}
+/* Notes: the split-pane step down, then the note list above the editor. */
+@container (max-width: 640px) {
+    .notes-sidebar { width: 178px; padding: 14px 12px; }
+    .notes-editor { padding: 18px 16px; }
+    .notes-name-input { font-size: 21px; }
+}
+@container (max-width: 460px) {
+    .notes-wrap { flex-direction: column; }
+    .notes-sidebar { width: auto; max-height: 150px; border-right: none; border-bottom: 1px solid var(--line2); }
+    .notes-editor { flex: 1 1 auto; }
+}
+/* Messages: a narrower thread list, then the list above the conversation. */
+@container (max-width: 640px) {
+    .chat-threads { width: 150px; padding: 10px 8px; }
+    .chat-main .chat-log, .chat-main .chat-input-row { padding-left: 12px; padding-right: 12px; }
+}
+@container (max-width: 460px) {
+    .chat-wrap { flex-direction: column; }
+    .chat-threads { width: auto; max-height: 120px; border-right: none; border-bottom: 1px solid var(--line2); }
+    .chat-main { flex: 1 1 auto; min-height: 300px; }
+}
 .stash-take, .stash-deposit {
     font-family: 'Archivo', sans-serif; font-size: 11px; font-weight: 600; letter-spacing: .06em; text-transform: uppercase;
     background: none; border: 1px solid var(--line); color: var(--gold); padding: 4px 8px; border-radius: 3px; cursor: pointer;

@@ -29,6 +29,98 @@ const ARIA = {
 };
 
 // ═══════════════════════════════════════════
+//  POP-OUT WINDOWS — page-level shims
+// ═══════════════════════════════════════════
+// Any pane (and the right-column thread) can leave the page for a real browser window,
+// e.g. on another monitor (popOutPane, further down). The pane's own node moves into a
+// same-origin popup and THIS page keeps running it: handlers, state, Ably and Supabase
+// syncs are untouched, there is no second session. What makes a moved node work is
+// here, installed before the panels register anything:
+//  - lookups: document.getElementById / querySelector fall back to the popups.
+//  - document.activeElement answers for the focused popup, so a render that spares
+//    the field being typed in still spares it there.
+//  - listeners added to `document` (and to `window` for keys, pointer and iframe
+//    messages) are mirrored on every popup's document/window, so outside-click
+//    closers, drags, shortcuts and the VDO iframes' postMessage keep working.
+//  - alert / confirm / prompt open in the window the user is working in.
+// Code that acts on `document` itself in another way (execCommand, a full-screen
+// shield appended to document.body, a modal opened from a pane) must use the node's
+// ownerDocument or carryTo() — see makeNotes, attachCamResize, the modals.
+// shortcut: document.querySelectorAll is not extended (the layout engine relies on it
+// to leave popped panes alone); a pane that needs it must query its own root.
+const _popWins = new Map();            // pane id → { win, ph, pane }
+const _hasDom = typeof Document !== 'undefined';   // false under the node self-check
+const _docGetById = _hasDom ? Document.prototype.getElementById : null;
+const _docQuery = _hasDom ? Document.prototype.querySelector : null;
+const _docAdd = _hasDom ? EventTarget.prototype.addEventListener : null;
+const _docRemove = _hasDom ? EventTarget.prototype.removeEventListener : null;
+const _mirrored = [];                  // [target 'doc' | 'win', type, fn, opts]
+const _WIN_MIRROR = new Set(['keydown', 'keyup', 'message', 'mousemove', 'mouseup', 'pointermove', 'pointerup']);
+let _activeDoc = null;                 // document of the last pointer/key action (null = this page)
+function _popDocs() { return [..._popWins.values()].filter(r => !r.win.closed).map(r => r.win.document); }
+function isPoppedOut(id) { return _popWins.has(id); }
+// The document the user is working in: the focused popup, else the last one acted in.
+function activeDoc() {
+    if (!_hasDom) return null;
+    for (const d of _popDocs()) if (d.hasFocus()) return d;
+    return _activeDoc && _popDocs().includes(_activeDoc) ? _activeDoc : document;
+}
+if (_hasDom) {
+    document.getElementById = function (id) {
+        const n = _docGetById.call(this, id);
+        if (n || !_popWins.size) return n;
+        for (const d of _popDocs()) { const m = _docGetById.call(d, id); if (m) return m; }
+        return null;
+    };
+    document.querySelector = function (sel) {
+        const n = _docQuery.call(this, sel);
+        if (n || !_popWins.size) return n;
+        for (const d of _popDocs()) { const m = _docQuery.call(d, sel); if (m) return m; }
+        return null;
+    };
+    const activeGet = Object.getOwnPropertyDescriptor(Document.prototype, 'activeElement').get;
+    Object.defineProperty(document, 'activeElement', { configurable: true, get() {
+        for (const d of _popDocs()) if (d.hasFocus()) return activeGet.call(d);
+        return activeGet.call(document);
+    } });
+    document.addEventListener = function (type, fn, opts) {
+        _mirrored.push(['doc', type, fn, opts]);
+        for (const d of _popDocs()) _docAdd.call(d, type, fn, opts);
+        return _docAdd.call(this, type, fn, opts);
+    };
+    document.removeEventListener = function (type, fn, opts) {
+        const i = _mirrored.findIndex(m => m[0] === 'doc' && m[1] === type && m[2] === fn);
+        if (i >= 0) _mirrored.splice(i, 1);
+        for (const d of _popDocs()) _docRemove.call(d, type, fn, opts);
+        return _docRemove.call(this, type, fn, opts);
+    };
+    window.addEventListener = function (type, fn, opts) {
+        if (_WIN_MIRROR.has(type)) {
+            _mirrored.push(['win', type, fn, opts]);
+            for (const d of _popDocs()) _docAdd.call(d.defaultView, type, fn, opts);
+        }
+        return _docAdd.call(this, type, fn, opts);
+    };
+    window.removeEventListener = function (type, fn, opts) {
+        const i = _mirrored.findIndex(m => m[0] === 'win' && m[1] === type && m[2] === fn);
+        if (i >= 0) _mirrored.splice(i, 1);
+        for (const d of _popDocs()) _docRemove.call(d.defaultView, type, fn, opts);
+        return _docRemove.call(this, type, fn, opts);
+    };
+    for (const k of ['alert', 'confirm', 'prompt']) {
+        const own = window[k].bind(window);
+        window[k] = (...a) => { const d = activeDoc(); return d && d !== document ? d.defaultView[k](...a) : own(...a); };
+    }
+    const mark = e => { _activeDoc = e.target?.ownerDocument || e.target; };
+    document.addEventListener('pointerdown', mark, true);
+    document.addEventListener('keydown', mark, true);
+}
+// Hang every mirrored listener on a new popup.
+function _popMirror(win) {
+    for (const [t, type, fn, opts] of _mirrored) _docAdd.call(t === 'doc' ? win.document : win, type, fn, opts);
+}
+
+// ═══════════════════════════════════════════
 //  UTILITIES
 // ═══════════════════════════════════════════
 // There is deliberately no _escHtml / _escJs here.
@@ -1326,6 +1418,7 @@ function makeDeck({ prefix = '', persist, publish, fly, announce } = {}) {
         const overlay = $('shuffle-overlay');
         const wrap = $('deck-wrap');
         if (!overlay || !wrap) { await delay(300); return; }
+        carryTo(wrap.ownerDocument, overlay);   // over the deck, in whichever window it is
         const rect = wrap.getBoundingClientRect();
         const dirs = ['left', 'right', 'left', 'right'];
         const ghosts = dirs.map((dir, i) => {
@@ -1463,7 +1556,8 @@ function makeNotes({ key, ids, sync, syncSoon, remove }) {
             // serializer drops without a word.
             area.addEventListener('paste', e => {
                 e.preventDefault();
-                document.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
+                // ownerDocument: the pane may sit in a pop-out window (popOutPane).
+                area.ownerDocument.execCommand('insertText', false, e.clipboardData.getData('text/plain'));
             });
         }
         if (shareBtn) {
@@ -1514,9 +1608,10 @@ function makeNotes({ key, ids, sync, syncSoon, remove }) {
     // Toolbar: bold / italic / underline / insertUnorderedList. Fires `input`, which saves.
     function format(cmd) {
         if (!current()) return;
-        $('area').focus();
-        document.execCommand('styleWithCSS', false, false);   // <b>, not <span style>
-        document.execCommand(cmd);
+        const area = $('area'), doc = area.ownerDocument;   // a pop-out window's, if moved
+        area.focus();
+        doc.execCommand('styleWithCSS', false, false);   // <b>, not <span style>
+        doc.execCommand(cmd);
     }
 
     // A shared note shows in every participant's Journal (journal_notes()).
@@ -2043,6 +2138,7 @@ function makeFileViewer({ prefix = '', files }) {
                     url && el('a', { className: 'fv-download-link', href: url, target: '_blank',
                         rel: 'noopener', textContent: 'Ouvrir dans un nouvel onglet' })));
             }
+            carryTo(activeDoc(), $('file-viewer-scrim'), $('file-viewer-modal'));   // the window it was opened from
             $('file-viewer-scrim').classList.add('show');
             $('file-viewer-modal').classList.add('show');
         },
@@ -2337,7 +2433,7 @@ const STASH_COINS = {
         { key: 'couronne', label: 'Couronne', color: '#eca456' },
         { key: 'orbe',     label: 'Orbe',     color: '#b8c4cc' },
         { key: 'sceptre',  label: 'Sceptre',  color: '#c87533' },
-        { key: 'sou',      label: 'Sou',      color: '#8a8a94' },
+        { key: 'sou',      label: 'Roi',      color: '#8a8a94' },   // iron coin, « roi » in the rules; key stays 'sou' (stored data)
     ],
     contemporary: [{ key: 'francs', label: 'Francs', color: '' }],
 };
@@ -2637,12 +2733,14 @@ function playMove(sel, toId) {
 function stagePane() { return ARIA.stagePane?.() || null; }
 
 function _tabShown(id) {
+    if (isPoppedOut(id)) return false;   // in its own window
     const btn = document.querySelector(`.tab-btn[data-tab="${id}"]`);
     return !!(btn && btn.style.display !== 'none' && document.getElementById(id));
 }
 
 // Rail click: open that drawer, or close it when it is the one already open.
 function toggleDrawer(id) {
+    if (isPoppedOut(id)) return popOutPane(id);   // already in its window: bring it forward
     drawerPane = drawerPane === id ? null : id;
     renderTabLayout();
 }
@@ -2656,8 +2754,9 @@ function closeDrawer() {
 function applyDrawerLayout() {
     const stage = stagePane();
     const side = (ARIA.sidePane?.() || null);
-    if (drawerPane && (!_tabShown(drawerPane) || drawerPane === stage || drawerPane === side)) drawerPane = null;
-    openPanes = [stage, side, drawerPane].filter(Boolean);
+    if (drawerPane && (!_tabShown(drawerPane) || isPoppedOut(drawerPane) || drawerPane === stage || drawerPane === side)) drawerPane = null;
+    openPanes = [stage, side, drawerPane].filter(id => id && !isPoppedOut(id));
+    _popSync();
     paneWeights = openPanes.map(() => 100 / openPanes.length);
     focusIdx = Math.max(0, openPanes.length - 1);
     const content = document.querySelector('.content');
@@ -2725,6 +2824,7 @@ function resetSplitState() {
 // under the 900px breakpoint the split collapses to the single tab bar
 // (pane headers hidden), so clicks must keep working there.
 function switchTab(id, _btn) {
+    if (isPoppedOut(id)) return popOutPane(id);   // focuses its window
     // Vue de jeu: a code-driven switch opens that drawer; the default pane (the
     // fallback when a conditional tab disappears) and the stage just re-assert.
     if (drawerMode()) {
@@ -2754,12 +2854,18 @@ function applyTabLayout() {
     // Drop panes whose tab was hidden (conditional tabs set display:none on the button).
     for (let i = openPanes.length - 1; i >= 0; i--) {
         const btn = document.querySelector(`.tab-btn[data-tab="${openPanes[i]}"]`);
-        if (!btn || btn.style.display === 'none' || !document.getElementById(openPanes[i])) {
+        if (!btn || btn.style.display === 'none' || isPoppedOut(openPanes[i]) || !document.getElementById(openPanes[i])) {
             openPanes.splice(i, 1); paneWeights.splice(i, 1);
             if (focusIdx > i) focusIdx--;
         }
     }
-    if (!openPanes.length) { openPanes = [ARIA.defaultPane]; paneWeights = [100]; }
+    if (!openPanes.length) {
+        // The default pane, else the first tab still on this page (one may be in its own window).
+        const here = id => !isPoppedOut(id) && _docGetById.call(document, id)
+            && document.querySelector(`.tab-btn[data-tab="${id}"]`)?.style.display !== 'none';
+        const first = [ARIA.defaultPane, ...[...document.querySelectorAll('.tab-btn')].map(b => b.dataset.tab)].find(here);
+        openPanes = first ? [first] : []; paneWeights = first ? [100] : [];
+    }
     if (focusIdx >= openPanes.length) focusIdx = openPanes.length - 1;
     _normWeights();
     const split = openPanes.length > 1;
@@ -2808,13 +2914,15 @@ function updateSplitChrome() {
     openPanes.forEach((id, i) => {
         const close = el('button', { className: 'sph-close', title: 'Fermer le panneau', textContent: '×',
             onmousedown: e => e.stopPropagation(), onclick: () => closePane(i) });
-        const hdr = el('div', { className: 'split-pane-hdr', title: 'Glisser pour ré-ancrer',
+        const pop = el('button', { className: 'sph-pop', title: 'Ouvrir dans une fenêtre (autre écran)', textContent: '⧉',
+            onmousedown: e => e.stopPropagation(), onclick: () => popOutPane(id) });
+        const hdr = el('div', { className: 'split-pane-hdr', title: 'Cliquer puis cliquer un autre panneau pour les échanger · glisser pour ré-ancrer',
             style: { gridColumn: String(2 * i + 1) }, onmousedown: e => startPaneDrag(e, i) },
             el('span', { className: 'sph-grip', textContent: '⋮⋮' }),
             el('span', { className: 'sph-label', textContent: tabLabel(id) }),
             el('span', { className: 'sph-spacer' }),
             el('span', { className: 'sph-focus', textContent: 'Focus' }),
-            close);
+            pop, close);
         content.append(hdr);
         if (i < openPanes.length - 1) {
             content.append(el('div', {
@@ -2827,6 +2935,54 @@ function updateSplitChrome() {
         }
     });
     updateSplitFocus();
+    _swapMark();
+}
+
+// Swap two open panes (click a header, then another pane). Only the pane ids
+// trade slots: the columns keep their widths, and nothing is reparented, so a
+// camera iframe never reloads (panes are placed by grid-column only).
+let _swapPick = null;          // pane id chosen by a header click, waiting for its target
+function _swapMark() {
+    const content = document.querySelector('.content');
+    if (!content) return;
+    if (_swapPick && (openPanes.length < 2 || !openPanes.includes(_swapPick))) _swapPick = null;
+    content.classList.toggle('swap-picking', !!_swapPick);
+    content.querySelectorAll(':scope > .split-pane-hdr').forEach((h, i) => {
+        h.classList.toggle('swap-pick', openPanes[i] === _swapPick);
+    });
+    document.querySelectorAll('.tab-content').forEach(t => t.classList.toggle('swap-src', t.id === _swapPick));
+}
+function swapPanes(a, b) {
+    const i = openPanes.indexOf(a), j = openPanes.indexOf(b);
+    if (i < 0 || j < 0 || i === j) return;
+    [openPanes[i], openPanes[j]] = [openPanes[j], openPanes[i]];
+    focusIdx = j;
+    renderTabLayout();
+}
+// Capture-phase click: the first click on a header picks its pane; the next click
+// on another pane (header or body) swaps them and is swallowed, so it does not
+// also press a button inside that pane. The same header, or anything outside the
+// panes, cancels. Runs before the drag click-suppressor (it reads its flag).
+function _swapClick(e) {
+    if (_dockSuppressClick || drawerMode() || openPanes.length < 2) return;
+    const content = document.querySelector('.content');
+    const hdr = e.target.closest('.split-pane-hdr');
+    const pane = e.target.closest('.tab-content');
+    const id = hdr ? openPanes[[...content.querySelectorAll(':scope > .split-pane-hdr')].indexOf(hdr)]
+             : pane && openPanes.includes(pane.id) ? pane.id : null;
+    const onClose = !!e.target.closest('.sph-close, .sph-pop');
+    if (!_swapPick) {
+        if (hdr && id && !onClose) { _swapPick = id; _swapMark(); }
+        return;
+    }
+    const from = _swapPick;
+    _swapPick = null;
+    if (id && id !== from && !onClose) {
+        e.preventDefault(); e.stopPropagation();
+        swapPanes(from, id);
+    } else {
+        _swapMark();
+    }
 }
 
 // Set the grid column template from the pane weights (light path for divider drag).
@@ -2855,6 +3011,7 @@ function closePane(i) {
 // Dock a tab at insertion slot k (0..N, between existing panes). A panel never
 // opens twice — if the tab is already open, its pane moves to the new slot.
 function dockTab(id, k) {
+    if (isPoppedOut(id)) return popOutPane(id);
     const j = openPanes.indexOf(id);
     if (j >= 0) {
         const w = paneWeights[j];
@@ -2956,6 +3113,7 @@ function _dockEnd() {
     _dockDrag = null;
     if (!started) return; // plain click on the tab button — let it through
     _dockSuppressClick = true;
+    _swapPick = null;     // a real drag drops a pending swap
     // The click (if any) fires synchronously after mouseup; clear the flag right
     // after so an unrelated later click is never swallowed.
     setTimeout(() => { _dockSuppressClick = false; }, 0);
@@ -3018,6 +3176,11 @@ window.addEventListener('DOMContentLoaded', () => {
     // drag (pane headers) — listen to pointerup too; both enders are idempotent.
     document.addEventListener('mouseup', () => { _dockEnd(); _dividerEnd(); });
     document.addEventListener('pointerup', () => { _dockEnd(); _dividerEnd(); });
+    // Header click → pane click swaps two panes; registered before the suppressor below.
+    document.addEventListener('click', _swapClick, true);
+    document.addEventListener('keydown', e => {
+        if (e.key === 'Escape' && _swapPick) { _swapPick = null; _swapMark(); e.preventDefault(); }
+    });
     // After a real drag, swallow the click that would otherwise switch tabs.
     document.addEventListener('click', e => {
         if (_dockSuppressClick) { e.stopPropagation(); e.preventDefault(); _dockSuppressClick = false; }
@@ -3030,7 +3193,147 @@ window.addEventListener('DOMContentLoaded', () => {
         const i = openPanes.indexOf(pane.id);
         if (i >= 0) { focusIdx = i; updateSplitFocus(); }
     });
+    mountPopControls();
+    // A popup's panel lives on this page's code: closing or reloading the page closes them.
+    window.addEventListener('pagehide', () => { for (const { win } of _popWins.values()) win.close(); });
 });
+
+// ═══════════════════════════════════════════
+//  POP-OUT WINDOWS — panes, controls, modals
+// ═══════════════════════════════════════════
+// popOutPane(id) moves a pane (a .tab-content, or the thread column #play-side) into
+// a popup window; popInPane(id), « Ramener » or closing that window puts it back where
+// it was (a comment marks the place). The shims at the top of this file keep the moved
+// node working on this page's code. The layout engine treats a popped pane as gone
+// (_tabShown, applyTabLayout, applyDrawerLayout) and its tab/rail button, dimmed,
+// brings its window forward.
+// shortcut: Chrome keeps a popup on the opener's screen unless the site has the Window
+// Management permission, so a position saved on another monitor may not be honoured.
+// shortcut: a moved iframe reloads — popping the cameras (or a file preview) restarts
+// them once, on the way out and on the way back.
+// shortcut: reloading or leaving this page closes the popups (their panes run on its
+// code); they are not reopened by themselves — a browser opens a window only on a click.
+const POP_THREAD = 'play-side';
+function _popLabel(id) { return id === POP_THREAD ? 'Fil' : tabLabel(id); }
+function _popGeo() { try { return JSON.parse(localStorage.getItem('aria-pop-geo') || '{}'); } catch { return {}; } }
+
+// Inline on*= attributes compile lazily in the realm of the document they sit in;
+// reading each one first compiles it here, where `notes`, `fileViewer`… exist.
+function _popCompile(root) {
+    [root, ...root.querySelectorAll('*')].forEach(n => {
+        for (const a of n.attributes) if (a.name.startsWith('on')) void n[a.name];
+    });
+}
+
+// Controls. Old layout: ⧉ at the end of the tab bar (the focused pane) and on each
+// split header (updateSplitChrome). Vue de jeu: round buttons on the drawer's edge, the
+// stage's corner, the side pane and the thread; each pops whatever holds that place
+// (aria-panel.css shows the ones that apply).
+function mountPopControls() {
+    if (drawerMode()) {
+        const main = _docQuery.call(document, '.main');
+        if (!main) return;
+        const mk = (slot, title, get) => el('button', { className: 'pop-ctl pop-' + slot, type: 'button', title, textContent: '⧉',
+            onclick: () => { const id = get(); if (id) popOutPane(id); } });
+        main.append(...[
+            mk('drawer', 'Ouvrir ce tiroir dans une fenêtre (autre écran)', () => drawerPane),
+            mk('stage', 'Ouvrir le centre dans une fenêtre (autre écran)', () => stagePane()),
+            mk('side', 'Ouvrir la colonne dans une fenêtre (autre écran)', () => ARIA.sidePane?.() || null),
+            _docGetById.call(document, POP_THREAD) && mk('thread', 'Ouvrir le fil dans une fenêtre (autre écran)', () => POP_THREAD),
+        ].filter(Boolean));
+    } else {
+        _docQuery.call(document, '.content > .tabs')?.append(el('button', { className: 'tabs-pop', type: 'button',
+            title: 'Ouvrir le panneau actif dans une fenêtre (autre écran)', textContent: '⧉',
+            onclick: () => { const id = openPanes[focusIdx]; if (id) popOutPane(id); } }));
+    }
+}
+function _popSync() {
+    document.querySelectorAll('.tab-btn').forEach(b => b.classList.toggle('popped', isPoppedOut(b.dataset.tab)));
+    _docQuery.call(document, '.main')?.classList.toggle('side-popped', isPoppedOut(POP_THREAD));
+}
+function _popMoved(id) { window.dispatchEvent(new CustomEvent('aria-pane-moved', { detail: { id } })); }
+
+function popOutPane(id) {
+    const open = _popWins.get(id);
+    if (open && !open.win.closed) { open.win.focus(); return; }
+    const pane = _docGetById.call(document, id);
+    if (!pane) return;
+    const g = _popGeo()[id] || {};
+    const feat = ['popup', `width=${g.w || 760}`, `height=${g.h || 640}`]
+        .concat(g.x != null ? [`left=${g.x}`, `top=${g.y}`] : []).join(',');
+    const win = window.open('', 'aria-pop-' + id, feat);
+    if (!win) { alert('Le navigateur a bloqué la fenêtre : autorisez les fenêtres pop-up pour ce site.'); return; }
+    const d = win.document;
+    // A popup left over from before a reload is reused by name: everything is rebuilt.
+    d.documentElement.lang = 'fr';
+    d.documentElement.className = document.documentElement.className;
+    d.head.replaceChildren(...[...document.head.querySelectorAll('link[rel="stylesheet"], style')].map(n => {
+        const c = n.cloneNode(true);
+        if (c.tagName === 'LINK') c.href = n.href;   // absolute: the popup is about:blank
+        return c;
+    }));
+    d.title = `${_popLabel(id) || 'ARIA'} — ARIA`;   // after the head is replaced (it holds <title>)
+    d.body.className = document.body.className + ' pop-body';
+    _popCompile(pane);
+    const ph = document.createComment('pop:' + id);
+    pane.before(ph);
+    if (drawerPane === id) drawerPane = null;
+    const wasActive = pane.classList.contains('active');
+    pane.classList.remove('stage-pane', 'side-pane', 'drawer-pane', 'split-primary', 'swap-src');
+    pane.classList.add('active', 'popped');
+    pane.style.width = ''; pane.style.gridColumn = ''; pane.style.gridRow = '';
+    d.body.replaceChildren(el('div', { className: 'pop-shell' },
+        el('div', { className: 'pop-bar' },
+            el('span', { className: 'pop-bar-label', textContent: _popLabel(id) }),
+            el('button', { className: 'pop-home', type: 'button', textContent: '⇱ Ramener',
+                title: 'Remettre ce panneau dans la table', onclick: () => popInPane(id) })),
+        pane));
+    _popWins.set(id, { win, ph, pane, wasActive });
+    _popMirror(win);
+    _docAdd.call(win, 'pagehide', () => popInPane(id));
+    _popSync();
+    renderTabLayout();
+    _popMoved(id);
+}
+
+function popInPane(id) {
+    const rec = _popWins.get(id);
+    if (!rec) return;
+    _popWins.delete(id);
+    const { win, ph, pane, wasActive } = rec;
+    if (!win.closed) {
+        const geo = _popGeo();
+        geo[id] = { x: win.screenX, y: win.screenY, w: win.innerWidth, h: win.innerHeight };
+        try { localStorage.setItem('aria-pop-geo', JSON.stringify(geo)); } catch {}
+    }
+    _carryHome(win.document);
+    if (_activeDoc === win.document) _activeDoc = null;
+    // The node is held here, not looked up: the popup may already be tearing down.
+    pane.classList.remove('popped');
+    if (!wasActive) pane.classList.remove('active');
+    ph.replaceWith(pane);
+    if (!win.closed) win.close();
+    _popSync();
+    renderTabLayout();
+    _popMoved(id);
+}
+
+// A modal opened from a pane shows in that pane's window: carryTo(doc, ...nodes) moves
+// the nodes there (a comment keeps their place here); carryTo(document, …) or the
+// window closing brings them back.
+const _carried = new Map();            // node → placeholder comment on this page
+function carryTo(doc, ...nodes) {
+    doc = doc || document;
+    for (const n of nodes) {
+        if (!n || n.ownerDocument === doc) continue;
+        if (doc === document) { _carried.get(n)?.replaceWith(n); _carried.delete(n); continue; }
+        if (!_carried.has(n)) { const ph = document.createComment('carried'); n.before(ph); _carried.set(n, ph); _popCompile(n); }
+        doc.body.append(n);
+    }
+}
+function _carryHome(doc) {
+    for (const [n, ph] of _carried) if (n.ownerDocument === doc) { ph.replaceWith(n); _carried.delete(n); }
+}
 
 // ═══════════════════════════════════════════
 //  MUSIC TRANSPORT

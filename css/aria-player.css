@@ -768,6 +768,7 @@
 }
 .stat-caption {
     display: flex;
+    flex-wrap: wrap;
     align-items: center;
     gap: 8px;
     margin-bottom: 14px;
@@ -907,6 +908,8 @@
 .roll-history-section { margin-top: 8px; }
 .roll-history-hdr {
     display: flex;
+    flex-wrap: wrap;
+    gap: 8px;
     align-items: center;
     justify-content: space-between;
     margin-bottom: 10px;
@@ -2067,4 +2070,23 @@
     .cs-skills-grid { grid-template-columns: 1fr; }
     /* Split-view: stack the two panes vertically instead of side by side */
     .content.split-mode { display: flex; overflow-y: auto; }
+}
+
+/* ═══════════════════════════════════════════
+   NARROW PANES — every .tab-content is a width container (aria-panel.css), so these
+   follow the pane (a drawer, a split column, a pop-out window), not the screen.
+   Kept last: a container query adds no specificity, so it must come after the base rules.
+   ═══════════════════════════════════════════ */
+@container (max-width: 760px) {
+    .free-roll-layout { grid-template-columns: 1fr; }
+    .free-roll-form { border-right: none; border-bottom: 1px solid var(--line2); }
+    .cs-pair { grid-template-columns: 1fr; }
+}
+@container (max-width: 600px) {
+    .cs-skills-grid { grid-template-columns: 1fr; }
+}
+@container (max-width: 420px) {
+    .free-roll-layout .roll-history-section, .free-roll-form { padding: 18px 16px; }
+    .cs-phys .editor-form { grid-template-columns: repeat(2, 1fr); }
+    .cs-attrs-row { grid-template-columns: repeat(3, 1fr); }
 }

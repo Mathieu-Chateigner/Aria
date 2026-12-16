@@ -16,7 +16,7 @@ ARIA.configure({
     onMusicPhase: (phase) => { renderMusicTab(); if (phase === 'faded') _startMusicProgress(); },
     drawers:      () => !UI_OLD,
     stagePane:    () => gmStagePane(),
-    sidePane:     () => gmStagePane() === 'tab-map' ? 'tab-players' : null,
+    sidePane:     () => gmStagePane() === 'tab-map' && !isPoppedOut('tab-players') ? 'tab-players' : null,
     // Vue de jeu shortcuts: Esc puts the map tool down first (back to Sélection); M measures.
     escape:       () => { if (!mapTool && !mapPlaceMenu) return false; setMapTool(null); return true; },
     keys:         () => _activeMap()?.imageUrl ? { m: () => mapGrid(_activeMap()) && setMapTool(mapTool === 'ruler' ? null : 'ruler') } : null,
@@ -56,7 +56,11 @@ function mountPlayUI() {
     _mapStageDrop();
 }
 
-function gmStagePane() { return _activeMap()?.imageUrl ? 'tab-map' : 'tab-players'; }
+// A pane popped out to its own window (popOutPane) leaves the centre to the next one.
+function gmStagePane() {
+    if (_activeMap()?.imageUrl && !isPoppedOut('tab-map')) return 'tab-map';
+    return isPoppedOut('tab-players') ? null : 'tab-players';
+}
 
 // The bottom bar follows one selected monster. Selection is a click on its card in
 // Monstres; the tactical map will select through its tokens the same way.
@@ -1630,6 +1634,7 @@ function openPlayerDetails(charId) {
                     pot.ingredients && el('span', { className: 'pdm-list-desc pdm-list-ing', textContent: ` ${pot.ingredients}` })),
                 el('span', { className: 'pdm-list-val', textContent: `×${pot.qty ?? 1}` }))))));
 
+    carryTo(activeDoc(), document.getElementById('details-scrim'), document.getElementById('player-details-modal'));
     document.getElementById('details-scrim').classList.add('show');
     document.getElementById('player-details-modal').classList.add('show');
 }
@@ -4591,7 +4596,8 @@ function _poiCardUpdate(node, poi) {
 // changes on its own (renderMapQueue), and the stage is updated in place by mapView().
 function renderMapTab() {
     // Vue de jeu: a map getting (or losing) its image changes what holds the centre.
-    if (drawerMode() && !openPanes.includes(gmStagePane())) setTimeout(renderTabLayout);
+    const sp = gmStagePane();   // null when both stage panes are popped out
+    if (drawerMode() && sp && !openPanes.includes(sp)) setTimeout(renderTabLayout);
     // Drop a stale active id (map deleted on another device), then render the chips.
     if (activeMapId && !_activeMap()) activeMapId = gmMaps[0] ? gmMaps[0].id : null;
     // A trace can be stranded two ways: the GM switches map mid-trace (the POI is not on the

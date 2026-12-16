@@ -1163,7 +1163,7 @@ function attachCamResize(wrap) {
         // which would otherwise swallow mousemove as soon as the pointer entered one.
         const shield = document.createElement('div');
         shield.style.cssText = 'position:fixed;top:0;left:0;width:100%;height:100%;z-index:9999;cursor:nwse-resize;';
-        document.body.appendChild(shield);
+        wrap.ownerDocument.body.appendChild(shield);   // a pop-out window's, if the pane is there
         const onMove = ev => {
             const w = camClampW(startW + ev.clientX - startX);
             if (sid) { camSizes[sid] = w; wrap.style.width = w + 'px'; }
@@ -2108,6 +2108,7 @@ function openSoignerTargetPicker(pct) {
     otherName.onkeydown = e => { if (e.key === 'Enter') rollOther(); };
     container.appendChild(el('div', { className: 'stm-other' },
         el('button', { className: 'stm-btn', textContent: 'Autre…', onclick: rollOther }), otherName));
+    carryTo(activeDoc(), document.getElementById('soigner-scrim'), document.getElementById('soigner-target-modal'));
     document.getElementById('soigner-scrim').classList.add('show');
     document.getElementById('soigner-target-modal').classList.add('show');
 }

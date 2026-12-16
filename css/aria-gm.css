@@ -1075,8 +1075,9 @@
 .mc-atk-hdr { display: grid; grid-template-columns: 1fr 52px 62px 24px; gap: 4px; margin-bottom: 4px; }
 .mc-atk-col-label { font-family: ui-monospace, Menlo, monospace; font-size: 9px; letter-spacing: .14em; color: var(--faint); text-transform: uppercase; }
 .mc-atk-col-label.center { text-align: center; }
-.mc-atk-edit-row { display: grid; grid-template-columns: 1fr 52px 62px 24px; gap: 4px; align-items: center; margin-bottom: 4px; }
+.mc-atk-edit-row { display: grid; grid-template-columns: minmax(0, 1fr) 52px 62px 24px; gap: 4px; align-items: center; margin-bottom: 4px; }
 .mc-atk-input {
+    min-width: 0;
     background: var(--field);
     border: 1px solid var(--line2);
     color: var(--text);
@@ -1093,7 +1094,7 @@
 /* ════════════════════════════════════════════
    JETS TAB — ROLL FEED
    ════════════════════════════════════════════ */
-.rolls-header { display: flex; justify-content: space-between; align-items: center; }
+.rolls-header { display: flex; flex-wrap: wrap; gap: 8px; justify-content: space-between; align-items: center; }
 .rolls-feed { display: flex; flex-direction: column; gap: 6px; margin-top: 8px; }
 .rolls-empty { font-family: 'Cormorant Garamond', serif; font-size: 16px; font-style: italic; color: var(--parchment-dim); opacity: .5; text-align: center; padding: 30px; }
 
@@ -1894,10 +1895,16 @@
     .pc-stats { flex-wrap: wrap; overflow: visible; }
 }
 
-/* A narrow drawer (vue de jeu, the grip or a 1280 screen) stacks the form rail over the
-   list instead of scrolling sideways. */
+/* A narrow pane (a drawer, a split column, a pop-out window: every .tab-content is a width
+   container) stacks the form rail over the list instead of scrolling sideways. */
 @container (max-width: 760px) {
     .gm-two-col { grid-template-columns: 1fr; }
     .gm-col-rail { border-right: none; border-bottom: 1px solid var(--line2); }
     .monsters-grid { grid-template-columns: repeat(auto-fill, minmax(min(400px, 100%), 1fr)); }
+    .gm-jets-layout { grid-template-columns: 1fr; }
+    .gm-jets-console { border-right: none; border-bottom: 1px solid var(--line2); }
+}
+@container (max-width: 340px) {
+    .gm-file-card { gap: 8px; padding: 10px; }
+    .gm-file-icon { width: 30px; height: 30px; }
 }

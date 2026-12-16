@@ -87,18 +87,7 @@ function mapAnim(cv, view, vb) {
     if (!a) {
         if (!on) { cv.style.display = 'none'; return; }
         a = cv._anim = { cv, visible: false, raf: 0, last: 0, drawn: 0, slow: 0, gap: 16 };
-        // The frame around it, which keeps its size when the canvas is hidden.
-        new IntersectionObserver((es, io) => {
-            a.visible = es[es.length - 1].isIntersecting;
-            // Gone from the page for good: the context is given back.
-            if (!cv.isConnected) {
-                a.dead = true;
-                io.disconnect();
-                _mapAnims.delete(a);
-                a.gpu?.gl.getExtension('WEBGL_lose_context')?.loseContext();
-            }
-            _mapAnimWake(a);
-        }).observe(cv.parentNode || cv);
+        _mapAnimObserve(a);
         // shortcut: a lost context is not rebuilt; the map is still until the page reloads.
         cv.addEventListener('webglcontextlost', () => { a.dead = true; _mapAnimWake(a); });
         _mapAnims.add(a);
@@ -108,17 +97,50 @@ function mapAnim(cv, view, vb) {
     _mapAnimWake(a);
 }
 
+// Watch the frame around the canvas from the window it is in: a map can sit in a pop-out
+// window (popOutPane in aria-shared.js), where this page's observer and animation frames
+// see nothing. Rebuilt when the canvas has changed window ('aria-pane-moved').
+function _mapAnimObserve(a) {
+    const cv = a.cv, win = cv.ownerDocument?.defaultView || window;
+    if (a.win === win) return;
+    if (a.raf) { try { a.win.cancelAnimationFrame(a.raf); } catch {} a.raf = 0; }   // a.win may be a closed popup
+    a.io?.disconnect();
+    a.win = win;
+    a.visible = false;
+    a.io = new win.IntersectionObserver(es => {
+        a.visible = es[es.length - 1].isIntersecting;
+        // Gone from the page for good: the context is given back.
+        if (!cv.isConnected) {
+            a.dead = true;
+            a.io.disconnect();
+            _mapAnims.delete(a);
+            a.gpu?.gl.getExtension('WEBGL_lose_context')?.loseContext();
+        }
+        _mapAnimWake(a);
+    });
+    // The frame around it, which keeps its size when the canvas is hidden.
+    a.io.observe(cv.parentNode || cv);
+    if (win !== window && !win._ariaMapVis) {
+        win._ariaMapVis = true;
+        win.document.addEventListener('visibilitychange', () => _mapAnims.forEach(_mapAnimWake));
+    }
+}
+
 function _mapAnimWake(a) {
+    if (!a.dead && a.cv.isConnected) _mapAnimObserve(a);
     const run = a.on && !a.dead && mapAnimLevel() !== 'none';
     a.cv.style.display = run ? '' : 'none';
-    if (run && a.visible && !document.hidden) {
-        if (!a.raf) { a.last = 0; a.raf = requestAnimationFrame(t => _mapAnimFrame(a, t)); }
-    } else if (a.raf) { cancelAnimationFrame(a.raf); a.raf = 0; }
+    if (run && a.visible && !a.win.document.hidden) {
+        if (!a.raf) { a.last = 0; a.raf = a.win.requestAnimationFrame(t => _mapAnimFrame(a, t)); }
+    } else if (a.raf) { a.win.cancelAnimationFrame(a.raf); a.raf = 0; }
 }
-if (typeof document !== 'undefined') document.addEventListener?.('visibilitychange', () => _mapAnims.forEach(_mapAnimWake));
+if (typeof document !== 'undefined') {
+    document.addEventListener?.('visibilitychange', () => _mapAnims.forEach(_mapAnimWake));
+    window.addEventListener?.('aria-pane-moved', () => _mapAnims.forEach(_mapAnimWake));
+}
 
 function _mapAnimFrame(a, t) {
-    a.raf = requestAnimationFrame(n => _mapAnimFrame(a, n));
+    a.raf = a.win.requestAnimationFrame(n => _mapAnimFrame(a, n));
     const gap = a.last ? t - a.last : 16;
     a.last = t;
     // Two seconds under 45 images a second: one level down. A long stall is something else.
